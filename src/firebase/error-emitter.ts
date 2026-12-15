@@ -3,6 +3,7 @@ import { FirestorePermissionError } from './errors';
 
 type ErrorEvents = {
   'permission-error': (error: FirestorePermissionError) => void;
+  'auth-error': (error: Error) => void;
 };
 
 class TypedEventEmitter<T extends Record<string, (...args: any[]) => void>> {

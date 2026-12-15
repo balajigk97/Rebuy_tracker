@@ -10,8 +10,9 @@ import { DistroSuggestion } from "./distro-suggestion";
 import { Users, Clock, PlusCircle, DollarSign, Coins, ArrowRight } from "lucide-react";
 import { Skeleton } from "../ui/skeleton";
 import { ConfirmationDialog } from "../shared/confirmation-dialog";
-import { calculateSettlement, HOST_FEE, BUYIN_VALUE } from "@/lib/settlement";
+import { calculateSettlement, getSettlementTotals, HOST_FEE, BUYIN_VALUE } from "@/lib/settlement";
 import { cn } from "@/lib/utils";
+import { PaymentLedger } from "./payment-ledger";
 
 interface PlayerViewProps {
   playerName: string;
@@ -80,9 +81,7 @@ export function PlayerView({ playerName }: PlayerViewProps) {
   const settlement = useMemo(() => calculateSettlement(players), [players]);
   const myDebts = settlement.transactions.filter(tx => tx.from === playerName);
   const myCredits = settlement.transactions.filter(tx => tx.to === playerName);
-  const totalBuyInsAll = players.reduce((t, p) => t + (p.rebuyTimestamps?.length ?? 0), 0);
-  const totalBlackCoinsAll = players.reduce((t, p) => t + (p.blackCoins ?? 0), 0);
-  const isBalanced = Math.abs(totalBuyInsAll - totalBlackCoinsAll) < 0.01 && totalBuyInsAll > 0;
+  const { isBalanced } = getSettlementTotals(players);
 
   const handleRebuyRequest = () => {
     requestRebuy(player.id);
@@ -180,6 +179,8 @@ export function PlayerView({ playerName }: PlayerViewProps) {
           </CardContent>
         </Card>
       )}
+
+      <PaymentLedger playerName={playerName} />
 
       <Card>
         <CardHeader>

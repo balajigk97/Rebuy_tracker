@@ -11,7 +11,7 @@ A real-time poker rebuy tracking app for home games. The dealer manages the tabl
 ### Dealer Dashboard (password-protected)
 - Add/remove players with autocomplete from 15 predefined names
 - Track buy-ins and black coin counts per player
-- Designate a host (earns $1.50/player host fee)
+- Designate a host (earns $2.50/player host fee)
 - Approve player rebuy requests with browser push notifications
 - View live pot total, balance status, and settlement suggestions
 - Save settlement snapshots to Firestore (retained 30 days)
@@ -27,6 +27,9 @@ A real-time poker rebuy tracking app for home games. The dealer manages the tabl
 - Personal settlement payouts ("You pay X" / "X pays you")
 - Full table standings with buy-in timestamp tooltips
 - Complete settlement breakdown visible when game is balanced
+- Google-linked player identities with admin-approved account linking
+- Cumulative unpaid transfers across imported and newly settled games
+- Payer and recipient confirmations for each transfer
 
 ### Hall of Fame (`/stats`)
 - Lifetime leaderboard across all games
@@ -56,8 +59,8 @@ A real-time poker rebuy tracking app for home games. The dealer manages the tabl
 | Framework | Next.js 15.5.9 with Turbopack |
 | UI | React 19, Tailwind CSS 3.4, Radix UI primitives |
 | Icons | Lucide React |
-| Backend | Firebase Firestore (real-time sync) |
-| Auth | Firebase Anonymous Authentication |
+| Backend | Firebase Firestore and Cloud Functions |
+| Auth | Firebase Anonymous Authentication and Google sign-in for player identity |
 | Hosting | Firebase Hosting (static export) |
 | CI/CD | GitHub Actions (auto-deploy on push to main) |
 | Image Capture | html2canvas |
@@ -98,19 +101,36 @@ tables/{tableId}                      # Game tables
       ├── settledAt, expireAt
       ├── players[], transactions[]
       └── totalPot
+playerNameOwners/{normalizedName}     # Admin-approved Google UID for a player name
+playerAccounts/{uid}                  # Player identity mapping
+playerLinkRequests/{requestId}        # Requests awaiting admin review
+ledgerSessions/{sessionId}            # Persistent imported/new settlement records
+ledgerPayments/{paymentId}            # Transfers and two-party confirmations
 ```
 
 ### Security Rules
 
-All Firestore operations require Firebase anonymous authentication. No public access.
+Players use Google sign-in for their identity. A configured admin approves account-to-player-name links. Payment confirmations run through Cloud Functions; clients can read only ledger transfers involving their linked player identity.
 
 ```
 players/{playerId}                    → read, write if auth != null
 playerStats/{playerId}                → read, write if auth != null
 tables/{tableId}                      → read, write if auth != null
   /players/{playerId}                 → read, write if auth != null
-  /settlements/{settlementId}         → read, write if auth != null
+  /settlements/{settlementId}         → authenticated read; admin-only writes
+ledgerPayments/{paymentId}            → read by linked payer, recipient, or admin; no client writes
+playerNameOwners/{nameKey}            → owner/admin read; Cloud Functions writes
+playerLinkRequests/{requestId}        → requester/admin read; Cloud Functions writes
 ```
+
+### Settlement Ledger Setup
+
+1. Enable the Google provider under Firebase Authentication and add the local and production app domains to the authorized domains list.
+2. Install Functions dependencies with `npm --prefix functions install`. Deploy Cloud Functions and Firestore rules with `npx firebase-tools deploy --only functions,firestore:rules`. During Functions deployment, provide the administrator email for the `ADMIN_EMAIL` parameter.
+3. Sign in to the dealer dashboard using that Google account. The admin panel lets the admin approve player-name links and choose saved settlements to import. The `testing` table is excluded; unselected sessions remain available for a later import.
+4. Newly saved non-test settlements are added to the persistent ledger automatically. Imported and new transfers begin unpaid. A transfer is cleared only after the payer confirms payment and the recipient confirms receipt.
+
+The ledger is retained independently of the table's 30-day cleanup. Historical import can only include settlement snapshots that still exist in Firestore; sessions already deleted by cleanup must be restored from a backup before they can be imported.
 
 ---
 
@@ -129,11 +149,14 @@ src/
 │   └── stats/page.tsx                # Hall of Fame leaderboard
 ├── components/
 │   ├── auth/
+│   │   ├── google-sign-in-button.tsx # Google authentication for players/admin
 │   │   └── role-selector.tsx         # Player/Dealer tab selector with table picker
 │   ├── dashboard/
 │   │   ├── app-header.tsx            # Sticky header, theme toggle, pot display
 │   │   ├── dealer-view.tsx           # Full dealer dashboard layout
 │   │   ├── distro-suggestion.tsx     # Settlement card with save-as-image
+│   │   ├── ledger-admin-tools.tsx    # Account approvals and historical imports
+│   │   ├── payment-ledger.tsx        # Cumulative outstanding transfers
 │   │   ├── player-list.tsx           # Player table (dealer: editable, player: read-only)
 │   │   ├── player-view.tsx           # Player's personal dashboard
 │   │   └── totals.tsx                # Pot total and balance status card
@@ -159,6 +182,13 @@ src/
     └── utils.ts                      # cn() utility for class merging
 ```
 
+```
+functions/
+├── src/index.ts                      # Admin, account-link, import, and payment functions
+├── package.json
+└── tsconfig.json
+```
+
 ---
 
 ## Key Workflows
@@ -176,10 +206,10 @@ Home Page → Select "Dealer" tab → Pick existing table or create new
 ### 2. Player Joins
 
 ```
-Home Page → Select "Player" tab → Pick table → Enter name → Join
+Home Page → Sign in with Google → Select "Player" tab → Pick table → Enter name → Join
   — or —
-Scan join link → Enter name → Join
-→ Player auto-created in Firestore if not exists
+Scan join link → Sign in with Google → Enter name → Join
+→ Player account link waits for admin approval
 → Real-time view of buy-ins, standings, and settlement
 ```
 
@@ -202,6 +232,8 @@ All black coins entered → Totals show "balanced"
   → Saved to Firestore with 30-day retention
   → Table auto-locked (no new players)
   → Existing players can still view results
+  → Non-test settlement transfers are copied to the persistent ledger
+  → Payer and recipient each confirm the transfer
 → Dealer can also manually Lock/Unlock via "Game Access" card
 ```
 
@@ -232,11 +264,11 @@ Located in `src/lib/settlement.ts`:
 
 | Constant | Value |
 |----------|-------|
-| `BUYIN_VALUE` | $10 per buy-in |
-| `HOST_FEE` | $1.50 per player |
+| `BUYIN_VALUE` | $5 per buy-in |
+| `HOST_FEE` | $2.50 per player |
 
 **Steps:**
-1. Calculate each player's net: `(blackCoins - buyIns) * $10`
+1. Calculate each player's net: `(blackCoins - buyIns) * $5`
 2. Subtract host fee from non-host players, add collected fees to host
 3. Split players into debtors (negative balance) and creditors (positive balance)
 4. Sort both lists by magnitude (largest first)
@@ -263,7 +295,7 @@ npm install
 npm run dev
 ```
 
-The app starts at `http://localhost:3000` (or the next available port).
+The app starts at `http://localhost:9002` (or the next available port).
 
 ### Build for Production
 
@@ -278,7 +310,19 @@ Outputs static files to `out/` directory.
 Automatic on push to `main` via GitHub Actions. Manual deploy:
 
 ```bash
-npx firebase deploy --only hosting --project rebuy-app-6d0b5
+npx firebase-tools deploy --only hosting --project rebuy-app-6d0b5
+```
+
+Deploy the ledger backend and its security rules separately:
+
+```bash
+npx firebase-tools deploy --only functions,firestore:rules --project <firebase-project-id>
+```
+
+Functions dependencies are installed separately from the web app:
+
+```bash
+npm --prefix functions install
 ```
 
 ### Environment Variables (optional)

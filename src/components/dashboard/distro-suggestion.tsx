@@ -5,7 +5,7 @@ import { useMemo, useRef, useState, useCallback } from 'react';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { ArrowRight, Shuffle, User, Crown, AlertTriangle, Camera, Share2, Loader2 } from 'lucide-react';
-import { calculateSettlement, HOST_FEE, BUYIN_VALUE, type Transaction, type PlayerBreakdown } from '@/lib/settlement';
+import { calculateSettlement, getSettlementTotals, HOST_FEE, BUYIN_VALUE, type Transaction, type PlayerBreakdown } from '@/lib/settlement';
 import type { Player } from '@/lib/types';
 import { cn } from '@/lib/utils';
 import { Separator } from '../ui/separator';
@@ -78,7 +78,7 @@ function UnbalancedBreakdown({ breakdowns }: { breakdowns: PlayerBreakdown[] }) 
                                 <td className="text-center p-2">{p.buyIns}</td>
                                 <td className="text-center p-2">{p.blackCoins}</td>
                                 <td className={cn("text-center p-2 font-bold", p.delta > 0 && "text-green-600", p.delta < 0 && "text-destructive")}>
-                                    {p.delta === 0 ? '—' : (p.delta > 0 ? `+${p.delta}` : p.delta)}
+                                    {p.delta === 0 ? '—' : `${p.delta > 0 ? '+' : ''}${p.delta.toFixed(2)}`}
                                 </td>
                             </tr>
                         ))}
@@ -93,9 +93,7 @@ function UnbalancedBreakdown({ breakdowns }: { breakdowns: PlayerBreakdown[] }) 
 export function DistroSuggestion({ players }: DistroSuggestionProps) {
   const settlement = useMemo(() => calculateSettlement(players), [players]);
   const { transactions, hostName, hostFeePerPlayer, totalHostFee, playerBreakdowns } = settlement;
-  const totalBuyIns = players.reduce((total, player) => total + (player.rebuyTimestamps?.length ?? 0), 0);
-  const totalBlackCoins = players.reduce((total, player) => total + (player.blackCoins ?? 0), 0);
-  const isBalanced = Math.abs(totalBuyIns - totalBlackCoins) < 0.01 && totalBuyIns > 0;
+  const { isBalanced } = getSettlementTotals(players);
   const cardRef = useRef<HTMLDivElement>(null);
   const [isSaving, setIsSaving] = useState(false);
 

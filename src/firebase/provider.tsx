@@ -3,7 +3,8 @@
 import React, { createContext, useContext, useState, useEffect, ReactNode, useMemo } from 'react';
 import { FirebaseApp } from 'firebase/app';
 import { Firestore } from 'firebase/firestore';
-import { Auth, User, onAuthStateChanged } from 'firebase/auth';
+import { Auth, User, getRedirectResult, onIdTokenChanged } from 'firebase/auth';
+import { errorEmitter } from './error-emitter';
 
 interface FirebaseProviderProps {
   children: ReactNode;
@@ -14,6 +15,7 @@ interface FirebaseProviderProps {
 
 interface UserAuthState {
   user: User | null;
+  isAdmin: boolean;
   isUserLoading: boolean;
   userError: Error | null;
 }
@@ -23,6 +25,7 @@ interface FirebaseContextState {
   firestore: Firestore;
   auth: Auth;
   user: User | null;
+  isAdmin: boolean;
   isUserLoading: boolean;
   userError: Error | null;
 }
@@ -32,17 +35,65 @@ const FirebaseContext = createContext<FirebaseContextState | undefined>(undefine
 export const FirebaseProvider: React.FC<FirebaseProviderProps> = ({ children, firebaseApp, firestore, auth }) => {
   const [userAuthState, setUserAuthState] = useState<UserAuthState>({
     user: null,
+    isAdmin: false,
     isUserLoading: true,
     userError: null,
   });
 
   useEffect(() => {
-    const unsubscribe = onAuthStateChanged(
+    let active = true;
+    const updateAuthState = async (firebaseUser: User | null) => {
+      if (!firebaseUser) {
+        if (active) setUserAuthState({ user: null, isAdmin: false, isUserLoading: false, userError: null });
+        return;
+      }
+      try {
+        const token = await firebaseUser.getIdTokenResult();
+        if (active) {
+          setUserAuthState({
+            user: firebaseUser,
+            isAdmin: token.claims.admin === true,
+            isUserLoading: false,
+            userError: null,
+          });
+        }
+      } catch (error) {
+        if (active) {
+          setUserAuthState({
+            user: firebaseUser,
+            isAdmin: false,
+            isUserLoading: false,
+            userError: error instanceof Error ? error : new Error(String(error)),
+          });
+        }
+      }
+    };
+    const unsubscribe = onIdTokenChanged(
       auth,
-      (firebaseUser) => setUserAuthState({ user: firebaseUser, isUserLoading: false, userError: null }),
-      (error) => setUserAuthState({ user: null, isUserLoading: false, userError: error })
+      firebaseUser => { void updateAuthState(firebaseUser); },
+      error => setUserAuthState({ user: null, isAdmin: false, isUserLoading: false, userError: error })
     );
-    return () => unsubscribe();
+    void getRedirectResult(auth).catch((error: unknown) => {
+      errorEmitter.emit(
+        'auth-error',
+        error instanceof Error ? error : new Error(String(error))
+      );
+    });
+    const handleAuthError = (error: Error) => {
+      if (active) {
+        setUserAuthState(current => ({
+          ...current,
+          isUserLoading: false,
+          userError: error,
+        }));
+      }
+    };
+    errorEmitter.on('auth-error', handleAuthError);
+    return () => {
+      active = false;
+      unsubscribe();
+      errorEmitter.off('auth-error', handleAuthError);
+    };
   }, [auth]);
 
   const contextValue = useMemo(() => ({
@@ -50,6 +101,7 @@ export const FirebaseProvider: React.FC<FirebaseProviderProps> = ({ children, fi
     firestore,
     auth,
     user: userAuthState.user,
+    isAdmin: userAuthState.isAdmin,
     isUserLoading: userAuthState.isUserLoading,
     userError: userAuthState.userError,
   }), [firebaseApp, firestore, auth, userAuthState]);
@@ -64,6 +116,6 @@ export const useFirebase = () => {
 };
 
 export const useUser = () => {
-  const { user, isUserLoading, userError } = useFirebase();
-  return { user, isUserLoading, userError };
+  const { user, isAdmin, isUserLoading, userError } = useFirebase();
+  return { user, isAdmin, isUserLoading, userError };
 };

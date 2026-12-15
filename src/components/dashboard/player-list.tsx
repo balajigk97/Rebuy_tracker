@@ -88,34 +88,53 @@ function RebuyTooltip({ timestamps }: { timestamps: Timestamp[] }) {
     );
   }
 
-function DebouncedCoinInput({ value, onChange }: { value: number; onChange: (v: number) => void }) {
+function DebouncedCoinInput({ value, onChange }: { value: number; onChange: (v: number) => Promise<void> }) {
   const [local, setLocal] = useState(value);
+  const localRef = useRef(value);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const onChangeRef = useRef(onChange);
   onChangeRef.current = onChange;
 
   useEffect(() => {
     setLocal(value);
+    localRef.current = value;
   }, [value]);
 
-  useEffect(() => () => { if (timerRef.current) clearTimeout(timerRef.current); }, []);
+  const flush = useCallback(() => {
+    if (timerRef.current) {
+      clearTimeout(timerRef.current);
+      timerRef.current = null;
+      void onChangeRef.current(localRef.current);
+    }
+  }, []);
+
+  useEffect(() => () => flush(), [flush]);
 
   const commit = useCallback((v: number) => {
     if (timerRef.current) clearTimeout(timerRef.current);
-    timerRef.current = setTimeout(() => onChangeRef.current(v), 400);
+    timerRef.current = setTimeout(() => {
+      timerRef.current = null;
+      void onChangeRef.current(v);
+    }, 400);
   }, []);
 
   const handleChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const v = parseFloat(e.target.value) || 0;
     const clamped = Math.max(0, v);
     setLocal(clamped);
+    localRef.current = clamped;
     commit(clamped);
   };
 
   const step = (delta: number) => {
     const v = Math.max(0, parseFloat((local + delta).toFixed(2)));
     setLocal(v);
-    onChangeRef.current(v);
+    localRef.current = v;
+    if (timerRef.current) {
+      clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+    void onChangeRef.current(v);
   };
 
   return (
@@ -129,6 +148,7 @@ function DebouncedCoinInput({ value, onChange }: { value: number; onChange: (v: 
         className="w-16 text-center h-8 px-1"
         value={local}
         onChange={handleChange}
+        onBlur={flush}
         min={0}
       />
       <Button variant="outline" size="icon" className="h-7 w-7 shrink-0" onClick={() => step(1)}>
@@ -147,7 +167,7 @@ function DealerPlayerCard({ player, addRebuy, removeRebuy, deletePlayer, updateB
   addRebuy: (id: string) => void;
   removeRebuy: (id: string) => void;
   deletePlayer: (id: string) => void;
-  updateBlackCoins: (id: string, count: number) => void;
+  updateBlackCoins: (id: string, count: number) => Promise<void>;
   approveRebuy: (id: string) => void;
   setHost: (id: string) => void;
 }) {

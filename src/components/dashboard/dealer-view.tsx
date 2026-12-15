@@ -16,8 +16,10 @@ import { useToast } from "@/hooks/use-toast";
 import { Totals } from "./totals";
 import { useRouter, useSearchParams } from "next/navigation";
 import NextLink from "next/link";
-import { BUYIN_VALUE } from "@/lib/settlement";
+import { BUYIN_VALUE, getSettlementTotals } from "@/lib/settlement";
 import { format } from "date-fns";
+import { LedgerAdminTools } from "./ledger-admin-tools";
+import { useFirebase } from "@/firebase";
 
 function AddPlayerForm() {
     const [newPlayerName, setNewPlayerName] = useState("");
@@ -140,21 +142,23 @@ function GameLockToggle() {
 
 function SaveSettlementButton() {
     const { saveSettlement, players } = useGame();
-    const totalBuyIns = players.reduce((t, p) => t + (p.rebuyTimestamps?.length ?? 0), 0);
-    const totalBlackCoins = players.reduce((t, p) => t + (p.blackCoins ?? 0), 0);
-    const isBalanced = totalBuyIns === totalBlackCoins && totalBuyIns > 0;
+    const { isAdmin } = useFirebase();
+    const { isBalanced } = getSettlementTotals(players);
 
     return (
-        <Button
-            variant="outline"
-            size="sm"
-            disabled={!isBalanced}
-            onClick={saveSettlement}
-            className="w-full"
-        >
-            <Save className="h-4 w-4 mr-1" />
-            Save Settlement Snapshot
-        </Button>
+        <div className="space-y-1">
+            <Button
+                variant="outline"
+                size="sm"
+                disabled={!isBalanced || !isAdmin}
+                onClick={() => { void saveSettlement(); }}
+                className="w-full"
+            >
+                <Save className="h-4 w-4 mr-1" />
+                Save Settlement Snapshot
+            </Button>
+            {!isAdmin && <p className="text-xs text-muted-foreground text-center">Sign in with the admin Google account to save a settlement.</p>}
+        </div>
     );
 }
 
@@ -338,6 +342,7 @@ export function DealerView() {
                 <SettlementHistory />
             </div>
         </div>
+        <LedgerAdminTools />
     </div>
   );
 }

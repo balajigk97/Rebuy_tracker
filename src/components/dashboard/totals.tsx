@@ -4,13 +4,11 @@ import { useGame } from "@/contexts/game-context";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { DollarSign, Banknote, Landmark, Users } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { BUYIN_VALUE } from "@/lib/settlement";
+import { BUYIN_VALUE, getSettlementTotals } from "@/lib/settlement";
 
 export function Totals() {
     const { players } = useGame();
-    const totalBuyIns = players.reduce((total, player) => total + (player.rebuyTimestamps?.length ?? 0), 0);
-    const totalBlackCoins = players.reduce((total, player) => total + (player.blackCoins ?? 0), 0);
-    const totalsMatch = Math.abs(totalBuyIns - totalBlackCoins) < 0.01;
+    const { totalBuyIns, totalBlackCoins, isBalanced: totalsMatch } = getSettlementTotals(players);
     const totalPot = totalBuyIns * BUYIN_VALUE;
 
     return (
@@ -55,7 +53,7 @@ export function Totals() {
                             <Banknote className="h-3.5 w-3.5" />
                             Black Coins
                         </div>
-                        <p className={cn("text-3xl font-bold transition-colors", !totalsMatch && totalBuyIns > 0 && "text-destructive")}>{totalBlackCoins}</p>
+                        <p className={cn("text-3xl font-bold transition-colors", !totalsMatch && totalBuyIns > 0 && "text-destructive")}>{parseFloat(totalBlackCoins.toFixed(2))}</p>
                     </div>
                 </div>
             </CardContent>

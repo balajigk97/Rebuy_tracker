@@ -19,6 +19,7 @@ import { ScrollArea } from "@/components/ui/scroll-area";
 import { useGame } from "@/contexts/game-context";
 import { useFirebase, useCollection } from "@/firebase";
 import { collection } from "firebase/firestore";
+import { GoogleSignInButton } from "./google-sign-in-button";
 
 const PLAYER_NAME_KEY = "poker_player_name";
 
@@ -32,6 +33,7 @@ export function RoleSelector() {
   
   const router = useRouter();
   const { players } = useGame();
+  const isGoogleUser = user?.providerData.some(provider => provider.providerId === "google.com") ?? false;
 
   const tablesColRef = useMemo(() => {
     if (!firestore || !user) return null;
@@ -77,7 +79,7 @@ export function RoleSelector() {
     e.preventDefault();
     const trimmedName = playerName.trim();
     const trimmedTable = tableId.trim().toLowerCase();
-    if (trimmedName && trimmedTable) {
+    if (trimmedName && trimmedTable && isGoogleUser) {
       try {
         localStorage.setItem(PLAYER_NAME_KEY, trimmedName);
       } catch (e) {
@@ -96,7 +98,7 @@ export function RoleSelector() {
 
   const handleResumeSession = () => {
     const trimmedTable = tableId.trim().toLowerCase();
-    if (savedPlayerName && trimmedTable) {
+    if (savedPlayerName && trimmedTable && isGoogleUser) {
       router.push(`/player?table=${encodeURIComponent(trimmedTable)}&name=${encodeURIComponent(savedPlayerName)}`);
     }
   };
@@ -127,6 +129,7 @@ export function RoleSelector() {
         <p className="text-primary-foreground/80">
           Welcome back, <strong className="font-bold text-accent">{savedPlayerName}</strong>!
         </p>
+        <GoogleSignInButton />
         <div className="space-y-2 text-left">
           <Label htmlFor="resume-table" className="text-primary-foreground">Select Poker Table</Label>
           {isTablesLoading ? (
@@ -149,7 +152,7 @@ export function RoleSelector() {
             </Select>
           )}
         </div>
-        <Button onClick={handleResumeSession} className="w-full bg-primary hover:bg-primary/90 text-primary-foreground" disabled={!tableId}>
+        <Button onClick={handleResumeSession} className="w-full bg-primary hover:bg-primary/90 text-primary-foreground" disabled={!tableId || !isGoogleUser}>
           <History className="mr-2 h-4 w-4" />
           Resume Session
         </Button>
@@ -172,6 +175,12 @@ export function RoleSelector() {
       </TabsList>
       
       <TabsContent value="player" className="mt-4 space-y-4">
+        <GoogleSignInButton />
+        {!isGoogleUser && (
+          <p className="text-center text-xs text-primary-foreground/70">
+            Sign in with Google before joining so your settlement history stays linked to you.
+          </p>
+        )}
         <form onSubmit={handlePlayerJoin} className="space-y-4">
           <div className="space-y-2">
             <Label className="text-primary-foreground">Select Poker Table</Label>
@@ -222,7 +231,7 @@ export function RoleSelector() {
 
 
 
-          <Button type="submit" className="w-full bg-primary hover:bg-primary/90 text-primary-foreground" disabled={!playerName.trim() || !tableId}>
+          <Button type="submit" className="w-full bg-primary hover:bg-primary/90 text-primary-foreground" disabled={!playerName.trim() || !tableId || !isGoogleUser}>
             Join Game
           </Button>
         </form>

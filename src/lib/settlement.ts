@@ -32,6 +32,17 @@ export interface SettlementResult {
   playerBreakdowns: PlayerBreakdown[];
 }
 
+export function getSettlementTotals(players: readonly Player[]) {
+  const totalBuyIns = players.reduce((total, player) => total + (player.rebuyTimestamps?.length ?? 0), 0);
+  const totalBlackCoins = players.reduce((total, player) => total + (player.blackCoins ?? 0), 0);
+
+  return {
+    totalBuyIns,
+    totalBlackCoins,
+    isBalanced: totalBuyIns > 0 && Math.abs(totalBuyIns - totalBlackCoins) < 0.01,
+  };
+}
+
 export function calculateSettlement(players: Player[]): SettlementResult {
   const empty: SettlementResult = { transactions: [], hostName: null, hostFeePerPlayer: 0, totalHostFee: 0, playerBreakdowns: [] };
   if (!players || players.length === 0) {
@@ -57,17 +68,7 @@ export function calculateSettlement(players: Player[]): SettlementResult {
     return { name: player.name, buyIns, blackCoins, delta, balance: parseFloat(balance.toFixed(2)), isHost: player.isHost };
   });
 
-  const balances: Balance[] = players.map(player => {
-    let amount = (player.blackCoins - (player.rebuyTimestamps?.length ?? 0)) * BUYIN_VALUE;
-    if (host) {
-      if (player.isHost) {
-        amount += totalHostFee;
-      } else {
-        amount -= HOST_FEE;
-      }
-    }
-    return { name: player.name, amount };
-  });
+  const balances: Balance[] = playerBreakdowns.map(({ name, balance }) => ({ name, amount: balance }));
 
   const debtors = balances
     .filter(p => p.amount < 0)

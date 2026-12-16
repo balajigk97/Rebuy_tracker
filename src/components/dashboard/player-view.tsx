@@ -193,12 +193,6 @@ export function PlayerView({ playerName }: PlayerViewProps) {
         </Card>
       )}
 
-      <PaymentLedger playerName={player.name} />
-
-      <PlayerNetBalances playerName={player.name} />
-
-      <PlayerGameHistory playerName={player.name} />
-
       <Card>
         <CardHeader>
           <CardTitle className="flex items-center gap-2"><Users /> Table Standings</CardTitle>
@@ -210,6 +204,12 @@ export function PlayerView({ playerName }: PlayerViewProps) {
       </Card>
 
       <DistroSuggestion players={players} />
+
+      <PaymentLedger playerName={player.name} />
+
+      <PlayerNetBalances playerName={player.name} />
+
+      <PlayerGameHistory playerName={player.name} />
     </div>
   );
 }

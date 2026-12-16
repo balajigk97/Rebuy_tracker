@@ -28,6 +28,7 @@ export function PlayerNameInput({
   const [highlightIndex, setHighlightIndex] = useState(-1);
   const containerRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLUListElement>(null);
+  const suppressInitialFocusRef = useRef(Boolean(autoFocus));
 
   const excludeSet = new Set(excludeNames.map(n => n.toLowerCase()));
 
@@ -111,7 +112,14 @@ export function PlayerNameInput({
           onChange(e.target.value);
           setIsOpen(true);
         }}
-        onFocus={() => setIsOpen(true)}
+        onClick={() => setIsOpen(true)}
+        onFocus={() => {
+          if (suppressInitialFocusRef.current) {
+            suppressInitialFocusRef.current = false;
+            return;
+          }
+          setIsOpen(true);
+        }}
         onKeyDown={handleKeyDown}
         placeholder={placeholder}
         className={className}
@@ -121,7 +129,7 @@ export function PlayerNameInput({
       {showDropdown && (
         <ul
           ref={listRef}
-          className="absolute z-50 mt-1 w-full max-h-48 overflow-y-auto rounded-md border bg-popover text-popover-foreground shadow-md"
+          className="absolute z-50 mt-1 w-full max-h-48 overflow-y-auto rounded-md border bg-popover text-popover-foreground shadow-md dark:[color-scheme:dark]"
         >
           {filtered.map((name, i) => (
             <li

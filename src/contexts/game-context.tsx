@@ -18,7 +18,9 @@ import {
     setDoc,
     updateDoc,
     deleteDoc,
+    deleteField,
     increment,
+    type FieldValue,
     orderBy,
     where,
     CollectionReference,
@@ -32,7 +34,8 @@ import {
 } from '@/firebase';
 import { useToast } from '@/hooks/use-toast';
 import type { Player, Table, SettlementSnapshot } from '@/lib/types';
-import { calculateSettlement, getSettlementTotals, BUYIN_VALUE } from '@/lib/settlement';
+import { calculateSettlement, getSettlementTotals, BUYIN_VALUE, normalizePlayerName, isValidPlayerKey } from '@/lib/settlement';
+import { addLedgerEntriesToBatch } from '@/lib/ledger';
 import { errorEmitter } from '@/firebase/error-emitter';
 import { FirestorePermissionError } from '@/firebase/errors';
 
@@ -50,18 +53,16 @@ export interface GameContextType {
     updateBlackCoins: (id: string, count: number) => Promise<void>;
     requestRebuy: (id: string) => Promise<void>;
     approveRebuy: (id: string) => Promise<void>;
-    deleteTable: () => Promise<void>;
+    deleteTable: () => Promise<boolean>;
     setHost: (id: string) => Promise<void>;
     saveSettlement: () => Promise<boolean>;
+    isSavingSettlement: boolean;
     updateTableInfo: (data: Partial<Pick<Table, 'displayName' | 'pin'>>) => Promise<void>;
     loadSettlements: () => Promise<void>;
     setTableLocked: (locked: boolean) => Promise<void>;
 }
 
 export const GameContext = createContext<GameContextType | undefined>(undefined);
-
-const normalizeName = (name: string) =>
-    name.trim().toLowerCase().replace(/\s+/g, ' ');
 
 interface GameProviderProps {
     children: React.ReactNode;
@@ -73,9 +74,12 @@ export function GameProvider({ children, tableId }: GameProviderProps) {
     const { toast } = useToast();
     const didInitAuth = useRef(false);
     const prevPendingRef = useRef<Set<string>>(new Set());
+    const hasInitializedPendingRef = useRef(false);
     const playersRef = useRef<Player[]>([]);
     const pendingCoinUpdatesRef = useRef<Set<Promise<void>>>(new Set());
-    const settlementsLoadedRef = useRef(false);
+    const loadedSettlementsTableIdRef = useRef<string | null>(null);
+    const savingSettlementRef = useRef(false);
+    const [isSavingSettlement, setIsSavingSettlement] = React.useState(false);
 
     useEffect(() => {
         if (didInitAuth.current) return;
@@ -105,29 +109,38 @@ export function GameProvider({ children, tableId }: GameProviderProps) {
     const tableInfoRef = useRef<Table | null>(null);
 
     const loadSettlements = useCallback(async () => {
-        if (!firestore || !tableId || !user || settlementsLoadedRef.current) return;
+        if (!firestore || !tableId || !user || loadedSettlementsTableIdRef.current === tableId) return;
         try {
             const settlementsRef = collection(firestore, 'tables', tableId, 'settlements');
             const q = query(settlementsRef, orderBy('settledAt', 'desc'));
             const snapshot = await getDocs(q);
             const data = snapshot.docs.map(d => ({ id: d.id, ...d.data() })) as SettlementSnapshot[];
             setSettlements(data);
-            settlementsLoadedRef.current = true;
+            loadedSettlementsTableIdRef.current = tableId;
         } catch (err) {
             console.error('Error loading settlements:', err);
         }
     }, [firestore, tableId, user]);
 
     const [tableInfo, setTableInfo] = React.useState<Table | null>(null);
-    const tableInfoFetched = useRef(false);
+    const fetchedTableIdRef = useRef<string | null>(null);
 
     useEffect(() => {
         tableInfoRef.current = tableInfo;
     }, [tableInfo]);
 
     useEffect(() => {
-        if (!firestore || !tableId || !user || tableInfoFetched.current) return;
-        tableInfoFetched.current = true;
+        setTableInfo(null);
+        setSettlements([]);
+        fetchedTableIdRef.current = null;
+        loadedSettlementsTableIdRef.current = null;
+        hasInitializedPendingRef.current = false;
+        prevPendingRef.current = new Set();
+    }, [tableId]);
+
+    useEffect(() => {
+        if (!firestore || !tableId || !user || fetchedTableIdRef.current === tableId) return;
+        fetchedTableIdRef.current = tableId;
         const fetchTableInfo = async () => {
             try {
                 const snap = await getDoc(doc(firestore, 'tables', tableId));
@@ -164,14 +177,19 @@ export function GameProvider({ children, tableId }: GameProviderProps) {
 
     // #8: Rebuy notification
     useEffect(() => {
-        if (!players || players.length === 0) return;
+        if (isPlayersLoading || !players) return;
         const currentPending = new Set(
             players.filter(p => p.hasPendingRebuyRequest).map(p => p.id)
         );
+        if (!hasInitializedPendingRef.current) {
+            hasInitializedPendingRef.current = true;
+            prevPendingRef.current = currentPending;
+            return;
+        }
         const prev = prevPendingRef.current;
         const newRequests = [...currentPending].filter(id => !prev.has(id));
 
-        if (newRequests.length > 0 && prev.size > 0) {
+        if (newRequests.length > 0) {
             const names = newRequests.map(id => players.find(p => p.id === id)?.name).filter(Boolean);
             if (names.length > 0) {
                 if ('Notification' in window && Notification.permission === 'granted') {
@@ -186,7 +204,7 @@ export function GameProvider({ children, tableId }: GameProviderProps) {
             }
         }
         prevPendingRef.current = currentPending;
-    }, [players]);
+    }, [players, isPlayersLoading]);
 
     const createPlayer = useCallback(
         async (name: string) => {
@@ -197,7 +215,12 @@ export function GameProvider({ children, tableId }: GameProviderProps) {
                 return;
             }
 
-            const normalized = normalizeName(name);
+            const trimmedName = name.trim();
+            const normalized = normalizePlayerName(trimmedName);
+            if (!isValidPlayerKey(normalized)) {
+                toast({ title: 'Invalid Player Name', description: 'Please enter a valid player name.', variant: 'destructive' });
+                return;
+            }
 
             if (playersRef.current.some(p => p.id === normalized)) return;
 
@@ -209,7 +232,7 @@ export function GameProvider({ children, tableId }: GameProviderProps) {
 
                 const now = Timestamp.now();
                 const newPlayer: Omit<Player, 'id'> = {
-                    name,
+                    name: trimmedName,
                     rebuyTimestamps: [now],
                     blackCoins: 0,
                     createdAt: now,
@@ -218,13 +241,13 @@ export function GameProvider({ children, tableId }: GameProviderProps) {
                 };
 
                 await setDoc(playerRef, newPlayer, { merge: false });
-                toast({ title: 'Player Added', description: `${name} has joined the game.` });
+                toast({ title: 'Player Added', description: `${trimmedName} has joined the game.` });
             } catch (err) {
                 console.error('Error creating player:', err);
                 errorEmitter.emit('permission-error', new FirestorePermissionError({
                     path: `players/${normalized}`,
                     operation: 'create',
-                    requestResourceData: { name },
+                    requestResourceData: { name: trimmedName },
                 }));
             }
         },
@@ -259,7 +282,9 @@ export function GameProvider({ children, tableId }: GameProviderProps) {
             for (const [index, player] of currentPlayers.entries()) {
                 const buyIns = player.rebuyTimestamps?.length ?? 0;
                 const profit = playerBreakdowns[index].balance;
-                const statsRef = doc(firestore, 'playerStats', player.name.toLowerCase());
+                const statsKey = normalizePlayerName(player.name);
+                if (!isValidPlayerKey(statsKey)) continue;
+                const statsRef = doc(firestore, 'playerStats', statsKey);
                 batch.set(statsRef, {
                     name: player.name,
                     gamesPlayed: increment(1),
@@ -295,8 +320,8 @@ export function GameProvider({ children, tableId }: GameProviderProps) {
             if (tableId) {
                 try {
                     const tableRef = doc(firestore, 'tables', tableId);
-                    await updateDoc(tableRef, { isSettled: false });
-                    setTableInfo(prev => prev ? { ...prev, isSettled: false } : prev);
+                    await updateDoc(tableRef, { isSettled: false, lastSettlementId: null });
+                    setTableInfo(prev => prev ? { ...prev, isSettled: false, lastSettlementId: null } : prev);
                 } catch {}
             }
 
@@ -390,10 +415,23 @@ export function GameProvider({ children, tableId }: GameProviderProps) {
     }, [firestore, playersColRef, toast]);
 
     const saveSettlement = useCallback(async () => {
-        if (!firestore || !tableId || !playersColRef) return false;
+        if (!firestore || !tableId || !playersColRef || savingSettlementRef.current) return false;
+        savingSettlementRef.current = true;
+        setIsSavingSettlement(true);
         try {
             await Promise.all([...pendingCoinUpdatesRef.current]);
-            const playerSnapshot = await getDocs(query(playersColRef));
+            const tableRef = doc(firestore, 'tables', tableId);
+            const [playerSnapshot, tableSnap] = await Promise.all([
+                getDocs(query(playersColRef)),
+                getDoc(tableRef),
+            ]);
+            if (tableSnap.exists() && tableSnap.data()?.lastSettlementId) {
+                toast({
+                    title: 'Already Settled',
+                    description: 'A settlement snapshot has already been saved for this game. Reset the game before settling a new one.',
+                });
+                return false;
+            }
             const currentPlayers: Player[] = playerSnapshot.docs.map(playerDoc => ({
                 id: playerDoc.id,
                 ...playerDoc.data(),
@@ -434,11 +472,19 @@ export function GameProvider({ children, tableId }: GameProviderProps) {
             };
 
             const settlementRef = doc(collection(firestore, 'tables', tableId, 'settlements'));
-            await setDoc(settlementRef, snapshotData);
-
-            const tableRef = doc(firestore, 'tables', tableId);
-            await updateDoc(tableRef, { isSettled: true, settledAt: now, expireAt });
-            setTableInfo(prev => prev ? { ...prev, isSettled: true, settledAt: now, expireAt } : prev);
+            const batch = writeBatch(firestore);
+            batch.set(settlementRef, snapshotData);
+            batch.update(tableRef, { isSettled: true, settledAt: now, expireAt, lastSettlementId: settlementRef.id });
+            await addLedgerEntriesToBatch(firestore, batch, {
+                tableId,
+                settlementId: settlementRef.id,
+                settledAt: now,
+                totalPot: snapshotData.totalPot,
+                players: snapshotData.players,
+                transactions: snapshotData.transactions,
+            });
+            await batch.commit();
+            setTableInfo(prev => prev ? { ...prev, isSettled: true, settledAt: now, expireAt, lastSettlementId: settlementRef.id } : prev);
 
             const newSnapshot: SettlementSnapshot = { id: settlementRef.id, ...snapshotData };
             setSettlements(prev => [newSnapshot, ...prev].slice(0, 20));
@@ -449,6 +495,9 @@ export function GameProvider({ children, tableId }: GameProviderProps) {
             console.error('Error saving settlement:', err);
             toast({ title: 'Settlement Failed', description: 'The final standings could not be saved. Please try again.', variant: 'destructive' });
             return false;
+        } finally {
+            savingSettlementRef.current = false;
+            setIsSavingSettlement(false);
         }
     }, [firestore, tableId, playersColRef, toast]);
 
@@ -456,11 +505,23 @@ export function GameProvider({ children, tableId }: GameProviderProps) {
         if (!firestore || !tableId) return;
         try {
             const tableRef = doc(firestore, 'tables', tableId);
-            await updateDoc(tableRef, data);
-            setTableInfo(prev => prev ? { ...prev, ...data } : prev);
+            const payload: Record<string, string | FieldValue> = {};
+            if ('displayName' in data) {
+                payload.displayName = data.displayName ? data.displayName : deleteField();
+            }
+            if ('pin' in data) {
+                payload.pin = data.pin ? data.pin : deleteField();
+            }
+            await updateDoc(tableRef, payload);
+            setTableInfo(prev => prev ? {
+                ...prev,
+                ...('displayName' in data ? { displayName: data.displayName || undefined } : {}),
+                ...('pin' in data ? { pin: data.pin || undefined } : {}),
+            } : prev);
             toast({ title: 'Table Updated', description: 'Table settings have been updated.' });
         } catch (err) {
             console.error('Error updating table info:', err);
+            toast({ title: 'Update Failed', description: 'Could not save table settings.', variant: 'destructive' });
         }
     }, [firestore, tableId, toast]);
 
@@ -486,18 +547,28 @@ export function GameProvider({ children, tableId }: GameProviderProps) {
     }, [firestore, tableId, toast]);
 
     const deleteTable = useCallback(async () => {
-        if (!firestore || !tableId || !playersColRef) return;
+        if (!firestore || !tableId || !playersColRef) return false;
         try {
-            const playerSnapshot = await getDocs(query(playersColRef));
-            if (playerSnapshot.docs.length > 0) {
+            const tableRef = doc(firestore, 'tables', tableId);
+            const [playerSnapshot, tableSnap] = await Promise.all([
+                getDocs(query(playersColRef)),
+                getDoc(tableRef),
+            ]);
+            const alreadySettled = Boolean(tableSnap.exists() && tableSnap.data()?.lastSettlementId);
+            if (playerSnapshot.docs.length > 0 && !alreadySettled) {
                 const saved = await saveSettlement();
-                if (!saved) return;
+                if (!saved) return false;
             }
-            await deleteAllPlayers();
-            await deleteDoc(doc(firestore, 'tables', tableId));
+            if (playerSnapshot.docs.length > 0) {
+                await deleteAllPlayers();
+            }
+            await deleteDoc(tableRef);
             toast({ title: 'Table Closed', description: `Table "${tableId}" has been permanently closed.` });
+            return true;
         } catch (err) {
             console.error("Error closing table:", err);
+            toast({ title: 'Close Failed', description: 'Could not close this table. Please try again.', variant: 'destructive' });
+            return false;
         }
     }, [firestore, tableId, playersColRef, deleteAllPlayers, saveSettlement, toast]);
 
@@ -519,6 +590,7 @@ export function GameProvider({ children, tableId }: GameProviderProps) {
             deleteTable,
             setHost,
             saveSettlement,
+            isSavingSettlement,
             updateTableInfo,
             loadSettlements,
             setTableLocked,
@@ -542,6 +614,7 @@ export function GameProvider({ children, tableId }: GameProviderProps) {
             deleteTable,
             setHost,
             saveSettlement,
+            isSavingSettlement,
             updateTableInfo,
             loadSettlements,
             setTableLocked,

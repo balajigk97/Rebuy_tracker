@@ -1,13 +1,15 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
+import { FirebaseError } from "firebase/app";
 import { collection, onSnapshot, query, where, type Timestamp } from "firebase/firestore";
-import { getFunctions, httpsCallable } from "firebase/functions";
 import { CheckCircle, Clock3, DollarSign } from "lucide-react";
 import { useFirebase } from "@/firebase";
 import { useToast } from "@/hooks/use-toast";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { normalizePlayerName } from "@/lib/settlement";
+import { confirmLedgerPaymentDirect } from "@/lib/ledger";
 
 type LedgerPayment = {
   id: string;
@@ -22,30 +24,28 @@ type LedgerPayment = {
   toConfirmedAt: Timestamp | null;
 };
 
-function playerKey(name: string) {
-  return name.trim().toLowerCase().replace(/\s+/g, " ");
-}
-
 export function PaymentLedger({ playerName }: { playerName: string }) {
-  const { firebaseApp, firestore, user } = useFirebase();
+  const { firestore, user } = useFirebase();
   const { toast } = useToast();
-  const key = playerKey(playerName);
+  const key = normalizePlayerName(playerName);
   const [payments, setPayments] = useState<LedgerPayment[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [loadError, setLoadError] = useState(false);
   const [savingPayment, setSavingPayment] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!firestore || !user) return;
+    if (!firestore || !user || !key) return;
     setIsLoading(true);
     setLoadError(false);
     const payerQuery = query(collection(firestore, "ledgerPayments"), where("fromKey", "==", key));
     const recipientQuery = query(collection(firestore, "ledgerPayments"), where("toKey", "==", key));
-    const byId = new Map<string, LedgerPayment>();
+    const payerDocs = new Map<string, LedgerPayment>();
+    const recipientDocs = new Map<string, LedgerPayment>();
     let payerReady = false;
     let recipientReady = false;
     const update = () => {
-      setPayments([...byId.values()].sort((a, b) => (b.settledAt?.toMillis() ?? 0) - (a.settledAt?.toMillis() ?? 0)));
+      const merged = new Map<string, LedgerPayment>([...payerDocs, ...recipientDocs]);
+      setPayments([...merged.values()].sort((a, b) => (b.settledAt?.toMillis() ?? 0) - (a.settledAt?.toMillis() ?? 0)));
       if (payerReady && recipientReady) setIsLoading(false);
     };
     const handleError = (error: Error) => {
@@ -54,12 +54,14 @@ export function PaymentLedger({ playerName }: { playerName: string }) {
       setIsLoading(false);
     };
     const unsubscribePayer = onSnapshot(payerQuery, snapshot => {
-      for (const doc of snapshot.docs) byId.set(doc.id, { id: doc.id, ...doc.data() } as LedgerPayment);
+      payerDocs.clear();
+      for (const doc of snapshot.docs) payerDocs.set(doc.id, { id: doc.id, ...doc.data() } as LedgerPayment);
       payerReady = true;
       update();
     }, handleError);
     const unsubscribeRecipient = onSnapshot(recipientQuery, snapshot => {
-      for (const doc of snapshot.docs) byId.set(doc.id, { id: doc.id, ...doc.data() } as LedgerPayment);
+      recipientDocs.clear();
+      for (const doc of snapshot.docs) recipientDocs.set(doc.id, { id: doc.id, ...doc.data() } as LedgerPayment);
       recipientReady = true;
       update();
     }, handleError);
@@ -77,21 +79,23 @@ export function PaymentLedger({ playerName }: { playerName: string }) {
   }, { owed: 0, collect: 0 }), [payments, key]);
 
   const confirm = async (payment: LedgerPayment, confirmation: "paid" | "received") => {
-    if (!firebaseApp) return;
+    if (!firestore) return;
     setSavingPayment(`${payment.id}:${confirmation}`);
     try {
-      const confirmPayment = httpsCallable<
-        { paymentId: string; confirmation: "paid" | "received" },
-        { confirmed: boolean }
-      >(getFunctions(firebaseApp), "confirmLedgerPayment");
-      await confirmPayment({ paymentId: payment.id, confirmation });
+      await confirmLedgerPaymentDirect(firestore, payment.id, confirmation);
       toast({
         title: confirmation === "paid" ? "Payment marked as paid" : "Receipt confirmed",
         description: "The other player will see the updated status immediately.",
       });
     } catch (error) {
-      console.error("Could not confirm ledger payment:", error);
-      toast({ title: "Could not update payment", description: "Please try again.", variant: "destructive" });
+      console.warn("Could not confirm ledger payment:", error);
+      const description =
+        error instanceof FirebaseError && error.code === "permission-denied"
+          ? "You do not have permission to confirm this payment."
+          : error instanceof Error && error.message
+          ? error.message
+          : "Please try again.";
+      toast({ title: "Could not update payment", description, variant: "destructive" });
     } finally {
       setSavingPayment(null);
     }

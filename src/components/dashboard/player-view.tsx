@@ -10,9 +10,11 @@ import { DistroSuggestion } from "./distro-suggestion";
 import { Users, Clock, PlusCircle, DollarSign, Coins, ArrowRight } from "lucide-react";
 import { Skeleton } from "../ui/skeleton";
 import { ConfirmationDialog } from "../shared/confirmation-dialog";
-import { calculateSettlement, getSettlementTotals, HOST_FEE, BUYIN_VALUE } from "@/lib/settlement";
+import { calculateSettlement, getSettlementTotals, HOST_FEE, BUYIN_VALUE, normalizePlayerName } from "@/lib/settlement";
 import { cn } from "@/lib/utils";
 import { PaymentLedger } from "./payment-ledger";
+import { PlayerNetBalances } from "./player-net-balances";
+import { PlayerGameHistory } from "./player-game-history";
 
 interface PlayerViewProps {
   playerName: string;
@@ -53,12 +55,16 @@ function PlayerViewSkeleton() {
 
 export function PlayerView({ playerName }: PlayerViewProps) {
   const { players, requestRebuy, isLoading } = useGame();
+  const settlement = useMemo(() => calculateSettlement(players), [players]);
 
   if (isLoading) {
     return <PlayerViewSkeleton />;
   }
 
-  const player = players.find(p => p.name === playerName);
+  const normalizedTarget = normalizePlayerName(playerName);
+  const player = players.find(
+    p => p.id === normalizedTarget || normalizePlayerName(p.name) === normalizedTarget
+  );
 
   if (!player) {
     return (
@@ -75,12 +81,19 @@ export function PlayerView({ playerName }: PlayerViewProps) {
 
   const totalBuyins = player.rebuyTimestamps?.length ?? 0;
   const blackCoins = player.blackCoins;
-  const netChips = blackCoins - totalBuyins;
-  const netDollars = netChips * BUYIN_VALUE;
+  const myBreakdown = settlement.playerBreakdowns.find(
+    b => normalizePlayerName(b.name) === normalizedTarget
+  );
+  const netDollars = myBreakdown
+    ? myBreakdown.balance
+    : (blackCoins - totalBuyins) * BUYIN_VALUE;
 
-  const settlement = useMemo(() => calculateSettlement(players), [players]);
-  const myDebts = settlement.transactions.filter(tx => tx.from === playerName);
-  const myCredits = settlement.transactions.filter(tx => tx.to === playerName);
+  const myDebts = settlement.transactions.filter(
+    tx => normalizePlayerName(tx.from) === normalizedTarget
+  );
+  const myCredits = settlement.transactions.filter(
+    tx => normalizePlayerName(tx.to) === normalizedTarget
+  );
   const { isBalanced } = getSettlementTotals(players);
 
   const handleRebuyRequest = () => {
@@ -89,7 +102,7 @@ export function PlayerView({ playerName }: PlayerViewProps) {
 
   return (
     <div className="space-y-8">
-      <h1 className="text-4xl font-bold font-headline">Welcome, {playerName}!</h1>
+      <h1 className="text-4xl font-bold font-headline">Welcome, {player.name}!</h1>
 
       <Card className="bg-gradient-to-br from-primary/80 to-primary text-primary-foreground">
         <CardHeader>
@@ -109,7 +122,7 @@ export function PlayerView({ playerName }: PlayerViewProps) {
               <div>
                 <p className="text-sm opacity-80">Net Balance</p>
                 <p className={cn("text-3xl sm:text-4xl font-bold", netDollars > 0 && "text-green-300", netDollars < 0 && "text-red-300")}>
-                  {netDollars >= 0 ? '+' : '-'}${Math.abs(netDollars)}
+                  {netDollars >= 0 ? '+' : '-'}${Math.abs(netDollars).toFixed(2)}
                 </p>
               </div>
             </div>
@@ -180,7 +193,11 @@ export function PlayerView({ playerName }: PlayerViewProps) {
         </Card>
       )}
 
-      <PaymentLedger playerName={playerName} />
+      <PaymentLedger playerName={player.name} />
+
+      <PlayerNetBalances playerName={player.name} />
+
+      <PlayerGameHistory playerName={player.name} />
 
       <Card>
         <CardHeader>
@@ -188,7 +205,7 @@ export function PlayerView({ playerName }: PlayerViewProps) {
           <CardDescription>See how you stack up against the competition.</CardDescription>
         </CardHeader>
         <CardContent>
-          <PlayerList highlightPlayerName={playerName} />
+          <PlayerList highlightPlayerName={player.name} />
         </CardContent>
       </Card>
 

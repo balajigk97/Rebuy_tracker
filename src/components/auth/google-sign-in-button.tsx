@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { GoogleAuthProvider, signInWithRedirect } from "firebase/auth";
+import { GoogleAuthProvider, signInWithPopup, signInWithRedirect } from "firebase/auth";
 import { FirebaseError } from "firebase/app";
 import { Check, LogIn } from "lucide-react";
 import { useFirebase } from "@/firebase";
@@ -39,7 +39,19 @@ export function GoogleSignInButton() {
     try {
       const provider = new GoogleAuthProvider();
       provider.setCustomParameters({ prompt: "select_account" });
-      await signInWithRedirect(auth, provider);
+      try {
+        await signInWithPopup(auth, provider);
+      } catch (popupError) {
+        if (
+          popupError instanceof FirebaseError &&
+          (popupError.code === "auth/popup-blocked" ||
+            popupError.code === "auth/operation-not-supported-in-this-environment")
+        ) {
+          await signInWithRedirect(auth, provider);
+          return;
+        }
+        throw popupError;
+      }
     } catch (error) {
       console.error("Google sign-in failed:", error);
       toast({

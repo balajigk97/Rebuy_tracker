@@ -4,6 +4,14 @@ import type { Player } from './types';
 export const HOST_FEE = 2.5;
 export const BUYIN_VALUE = 5;
 
+export function normalizePlayerName(name: string): string {
+  return name.trim().toLowerCase().replace(/\//g, '-').replace(/\s+/g, ' ');
+}
+
+export function isValidPlayerKey(key: string): boolean {
+  return key.length > 0 && key !== '.' && key !== '..';
+}
+
 export interface Balance {
   name: string;
   amount: number;

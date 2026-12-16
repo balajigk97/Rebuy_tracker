@@ -21,6 +21,7 @@ import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/comp
 import { format } from "date-fns";
 import type { Timestamp } from "firebase/firestore";
 import type { Player } from "@/lib/types";
+import { normalizePlayerName } from "@/lib/settlement";
 
 interface PlayerListProps {
   isDealer?: boolean;
@@ -411,14 +412,19 @@ export function PlayerList({ isDealer = false, highlightPlayerName }: PlayerList
         </TableHeader>
         <TableBody>
           {sortedPlayers.length > 0 ? (
-            sortedPlayers.map((player) => (
+            sortedPlayers.map((player) => {
+              const isHighlighted = Boolean(
+                highlightPlayerName &&
+                normalizePlayerName(player.name) === normalizePlayerName(highlightPlayerName)
+              );
+              return (
               <TableRow
                 key={player.id}
-                className={cn(player.name === highlightPlayerName && "bg-accent/50")}
+                className={cn(isHighlighted && "bg-accent/50")}
               >
                 <TableCell className="font-medium">
                   <div className="flex items-center gap-2">
-                    {player.name === highlightPlayerName && <User className="h-4 w-4 text-primary" />}
+                    {isHighlighted && <User className="h-4 w-4 text-primary" />}
                     <span>{player.name}</span>
                     {player.isHost && <Crown className="h-4 w-4 text-amber-500" />}
                   </div>
@@ -427,7 +433,8 @@ export function PlayerList({ isDealer = false, highlightPlayerName }: PlayerList
                   <RebuyTooltip timestamps={player.rebuyTimestamps} />
                 </TableCell>
               </TableRow>
-            ))
+              );
+            })
           ) : (
             <TableRow>
               <TableCell colSpan={2} className="h-24 text-center">

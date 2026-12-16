@@ -20,6 +20,9 @@ import { useGame } from "@/contexts/game-context";
 import { useFirebase, useCollection } from "@/firebase";
 import { collection } from "firebase/firestore";
 import { GoogleSignInButton } from "./google-sign-in-button";
+import { useLinkedPlayerAccount } from "@/hooks/use-linked-player";
+import { useToast } from "@/hooks/use-toast";
+import { normalizePlayerName } from "@/lib/settlement";
 
 const PLAYER_NAME_KEY = "poker_player_name";
 
@@ -30,9 +33,12 @@ export function RoleSelector() {
   const [isCreatingNewTable, setIsCreatingNewTable] = useState(false);
   const [newTableId, setNewTableId] = useState("");
   const [savedPlayerName, setSavedPlayerName] = useState<string | null>(null);
+  const [joinError, setJoinError] = useState<string | null>(null);
   
   const router = useRouter();
   const { players } = useGame();
+  const { toast } = useToast();
+  const { linkedAccount, isLoading: isLinkedAccountLoading } = useLinkedPlayerAccount();
   const isGoogleUser = user?.providerData.some(provider => provider.providerId === "google.com") ?? false;
 
   const tablesColRef = useMemo(() => {
@@ -75,11 +81,31 @@ export function RoleSelector() {
     }
   }, []);
 
+  useEffect(() => {
+    setJoinError(null);
+  }, [playerName, user?.uid, linkedAccount?.nameKey]);
+
+  const validateLinkedAccount = (targetName: string): boolean => {
+    if (linkedAccount && normalizePlayerName(targetName) !== linkedAccount.nameKey) {
+      const message = `Your Google account (${user?.email ?? "signed-in account"}) is already linked to ${linkedAccount.name}. Join as ${linkedAccount.name} or switch Google accounts.`;
+      setJoinError(message);
+      toast({
+        title: "Account Already Linked",
+        description: message,
+        variant: "destructive",
+      });
+      return false;
+    }
+    setJoinError(null);
+    return true;
+  };
+
   const handlePlayerJoin = (e: React.FormEvent) => {
     e.preventDefault();
     const trimmedName = playerName.trim();
     const trimmedTable = tableId.trim().toLowerCase();
-    if (trimmedName && trimmedTable && isGoogleUser) {
+    if (trimmedName && trimmedTable && isGoogleUser && !isLinkedAccountLoading) {
+      if (!validateLinkedAccount(trimmedName)) return;
       try {
         localStorage.setItem(PLAYER_NAME_KEY, trimmedName);
       } catch (e) {
@@ -98,7 +124,8 @@ export function RoleSelector() {
 
   const handleResumeSession = () => {
     const trimmedTable = tableId.trim().toLowerCase();
-    if (savedPlayerName && trimmedTable && isGoogleUser) {
+    if (savedPlayerName && trimmedTable && isGoogleUser && !isLinkedAccountLoading) {
+      if (!validateLinkedAccount(savedPlayerName)) return;
       router.push(`/player?table=${encodeURIComponent(trimmedTable)}&name=${encodeURIComponent(savedPlayerName)}`);
     }
   };
@@ -111,6 +138,7 @@ export function RoleSelector() {
     }
     setSavedPlayerName(null);
     setPlayerName("");
+    setJoinError(null);
   };
 
   const handleDealerTableSelect = (val: string) => {
@@ -152,7 +180,13 @@ export function RoleSelector() {
             </Select>
           )}
         </div>
-        <Button onClick={handleResumeSession} className="w-full bg-primary hover:bg-primary/90 text-primary-foreground" disabled={!tableId || !isGoogleUser}>
+        {joinError && (
+          <div className="flex items-start gap-2 rounded-md border border-destructive/40 bg-destructive/15 p-3 text-left">
+            <ShieldX className="mt-0.5 h-4 w-4 shrink-0 text-destructive" />
+            <p className="text-xs font-medium text-destructive">{joinError}</p>
+          </div>
+        )}
+        <Button onClick={handleResumeSession} className="w-full bg-primary hover:bg-primary/90 text-primary-foreground" disabled={!tableId || !isGoogleUser || isLinkedAccountLoading}>
           <History className="mr-2 h-4 w-4" />
           Resume Session
         </Button>
@@ -176,9 +210,13 @@ export function RoleSelector() {
       
       <TabsContent value="player" className="mt-4 space-y-4">
         <GoogleSignInButton />
-        {!isGoogleUser && (
+        {!isGoogleUser ? (
           <p className="text-center text-xs text-primary-foreground/70">
             Sign in with Google before joining so your settlement history stays linked to you.
+          </p>
+        ) : linkedAccount && (
+          <p className="text-center text-xs text-primary-foreground/70">
+            Signed-in account is linked to <strong className="text-accent">{linkedAccount.name}</strong>. Switch Google accounts to join as another player.
           </p>
         )}
         <form onSubmit={handlePlayerJoin} className="space-y-4">
@@ -231,7 +269,14 @@ export function RoleSelector() {
 
 
 
-          <Button type="submit" className="w-full bg-primary hover:bg-primary/90 text-primary-foreground" disabled={!playerName.trim() || !tableId || !isGoogleUser}>
+          {joinError && (
+            <div className="flex items-start gap-2 rounded-md border border-destructive/40 bg-destructive/15 p-3">
+              <ShieldX className="mt-0.5 h-4 w-4 shrink-0 text-destructive" />
+              <p className="text-xs font-medium text-destructive">{joinError}</p>
+            </div>
+          )}
+
+          <Button type="submit" className="w-full bg-primary hover:bg-primary/90 text-primary-foreground" disabled={!playerName.trim() || !tableId || !isGoogleUser || isLinkedAccountLoading}>
             Join Game
           </Button>
         </form>

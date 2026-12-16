@@ -19,7 +19,11 @@ type SettlementTransaction = {
 };
 
 function normalizedName(name: string): string {
-  return name.trim().toLowerCase().replace(/\s+/g, ' ');
+  return name.trim().toLowerCase().replace(/\//g, '-').replace(/\s+/g, ' ');
+}
+
+function isValidPlayerKey(key: string): boolean {
+  return key.length > 0 && key !== '.' && key !== '..';
 }
 
 function stableId(value: string): string {
@@ -88,7 +92,7 @@ async function writeLedgerSession(tableId: string, settlementId: string, data?: 
       if (typeof payment.from !== 'string' || typeof payment.to !== 'string') return;
       const fromKey = normalizedName(payment.from);
       const toKey = normalizedName(payment.to);
-      if (!fromKey || !toKey || !Number.isFinite(payment.amount) || payment.amount <= 0) return;
+      if (!isValidPlayerKey(fromKey) || !isValidPlayerKey(toKey) || !Number.isFinite(payment.amount) || payment.amount <= 0) return;
       transaction.create(db.collection('ledgerPayments').doc(`${key}_${index}`), {
         sessionKey: key,
         tableId,
@@ -127,10 +131,19 @@ export const requestPlayerLink = onCall(async request => {
   if (!player.exists) throw new HttpsError('not-found', 'That player is not on this table.');
   const name = String(player.get('name') ?? '');
   const nameKey = normalizedName(name);
-  const owner = await db.collection('playerNameOwners').doc(nameKey).get();
+  if (!isValidPlayerKey(nameKey)) {
+    throw new HttpsError('invalid-argument', 'That player name is invalid.');
+  }
+  const [owner, existingAccount] = await Promise.all([
+    db.collection('playerNameOwners').doc(nameKey).get(),
+    db.collection('playerAccounts').doc(user.uid).get(),
+  ]);
   if (owner.exists) {
     if (owner.get('uid') === user.uid) return { status: 'approved', name };
     throw new HttpsError('already-exists', 'That player name is already linked to another account.');
+  }
+  if (existingAccount.exists && existingAccount.get('nameKey') !== nameKey) {
+    throw new HttpsError('already-exists', 'Your Google account is already linked to another player.');
   }
 
   const id = stableId(`${user.uid}/${tableId}/${playerId}`);

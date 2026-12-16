@@ -59,7 +59,7 @@ A real-time poker rebuy tracking app for home games. The dealer manages the tabl
 | Framework | Next.js 15.5.9 with Turbopack |
 | UI | React 19, Tailwind CSS 3.4, Radix UI primitives |
 | Icons | Lucide React |
-| Backend | Firebase Firestore and Cloud Functions |
+| Backend | Firebase Firestore (Spark free plan — no Cloud Functions required) |
 | Auth | Firebase Anonymous Authentication and Google sign-in for player identity |
 | Hosting | Firebase Hosting (static export) |
 | CI/CD | GitHub Actions (auto-deploy on push to main) |
@@ -80,7 +80,7 @@ The app uses `output: 'export'` in Next.js config, producing fully static HTML/J
 
 | Purpose | Project ID |
 |---------|-----------|
-| Backend (Firestore, Auth) | `studio-2155287500-47ceb` |
+| Backend (Firestore, Auth) | `studio-5405097189-679c4` |
 | Hosting | `rebuy-app-6d0b5` |
 
 ### Firestore Data Model
@@ -110,7 +110,7 @@ ledgerPayments/{paymentId}            # Transfers and two-party confirmations
 
 ### Security Rules
 
-Players use Google sign-in for their identity. A configured admin approves account-to-player-name links. Payment confirmations run through Cloud Functions; clients can read only ledger transfers involving their linked player identity.
+Players use Google sign-in for their identity. A configured admin approves account-to-player-name links via Firestore transactions, and Firestore Security Rules enforce two-sided payment confirmations directly on the free Spark plan (no Cloud Functions required).
 
 ```
 players/{playerId}                    → read, write if auth != null
@@ -118,17 +118,19 @@ playerStats/{playerId}                → read, write if auth != null
 tables/{tableId}                      → read, write if auth != null
   /players/{playerId}                 → read, write if auth != null
   /settlements/{settlementId}         → authenticated read; admin-only writes
-ledgerPayments/{paymentId}            → read by linked payer, recipient, or admin; no client writes
-playerNameOwners/{nameKey}            → owner/admin read; Cloud Functions writes
-playerLinkRequests/{requestId}        → requester/admin read; Cloud Functions writes
+ledgerSessions/{sessionId}            → admin read & create; immutable
+ledgerPayments/{paymentId}            → read by linked payer, recipient, or admin; admin create; payer/recipient one-time confirmation update
+playerNameOwners/{nameKey}            → owner/admin get; admin writes
+playerAccounts/{uid}                  → owner/admin get; admin writes
+playerLinkRequests/{requestId}        → requester/admin get; Google user pending create; admin approve/reject
 ```
 
 ### Settlement Ledger Setup
 
 1. Enable the Google provider under Firebase Authentication and add the local and production app domains to the authorized domains list.
-2. Install Functions dependencies with `npm --prefix functions install`. Deploy Cloud Functions and Firestore rules with `npx firebase-tools deploy --only functions,firestore:rules`. During Functions deployment, provide the administrator email for the `ADMIN_EMAIL` parameter.
-3. Sign in to the dealer dashboard using that Google account. The admin panel lets the admin approve player-name links and choose saved settlements to import. The `testing` table is excluded; unselected sessions remain available for a later import.
-4. Newly saved non-test settlements are added to the persistent ledger automatically. Imported and new transfers begin unpaid. A transfer is cleared only after the payer confirms payment and the recipient confirms receipt.
+2. Deploy Firestore security rules with `npx -y firebase-tools@latest deploy --only firestore:rules --project studio-5405097189-679c4`.
+3. Sign in to the dealer dashboard using the configured admin Google account (`balajigk97@gmail.com`). The admin panel lets the admin approve player-name links and choose saved settlements to import. The `testing` table is excluded; unselected sessions remain available for a later import.
+4. Newly saved non-test settlements write both the settlement snapshot and ledger transfers atomically. Imported and new transfers begin unpaid. A transfer is cleared only after the payer confirms payment and the recipient confirms receipt.
 
 The ledger is retained independently of the table's 30-day cleanup. Historical import can only include settlement snapshots that still exist in Firestore; sessions already deleted by cleanup must be restored from a backup before they can be imported.
 

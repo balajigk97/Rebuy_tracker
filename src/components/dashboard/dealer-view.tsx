@@ -16,7 +16,7 @@ import { useToast } from "@/hooks/use-toast";
 import { Totals } from "./totals";
 import { useRouter, useSearchParams } from "next/navigation";
 import NextLink from "next/link";
-import { BUYIN_VALUE, getSettlementTotals } from "@/lib/settlement";
+import { BUYIN_VALUE, getSettlementTotals, normalizePlayerName } from "@/lib/settlement";
 import { format } from "date-fns";
 import { LedgerAdminTools } from "./ledger-admin-tools";
 import { useFirebase } from "@/firebase";
@@ -32,7 +32,10 @@ function AddPlayerForm() {
       e.preventDefault();
       const trimmedName = newPlayerName.trim();
       if (trimmedName) {
-        const playerExists = players.some(p => p.name.toLowerCase() === trimmedName.toLowerCase());
+        const normalized = normalizePlayerName(trimmedName);
+        const playerExists = players.some(
+          p => p.id === normalized || normalizePlayerName(p.name) === normalized
+        );
         if (playerExists) {
             toast({
                 title: 'Player already exists',
@@ -73,10 +76,15 @@ function TableSettings() {
     const [pin, setPin] = useState(tableInfo?.pin || '');
     const [saved, setSaved] = useState(false);
 
+    useEffect(() => {
+        setDisplayName(tableInfo?.displayName || '');
+        setPin(tableInfo?.pin || '');
+    }, [tableInfo?.displayName, tableInfo?.pin]);
+
     const handleSave = async () => {
         await updateTableInfo({
-            displayName: displayName.trim() || undefined,
-            pin: pin.trim() || undefined,
+            displayName: displayName.trim(),
+            pin: pin.trim(),
         });
         setSaved(true);
         setTimeout(() => setSaved(false), 2000);
@@ -141,23 +149,29 @@ function GameLockToggle() {
 }
 
 function SaveSettlementButton() {
-    const { saveSettlement, players } = useGame();
+    const { saveSettlement, isSavingSettlement, players, tableInfo } = useGame();
     const { isAdmin } = useFirebase();
     const { isBalanced } = getSettlementTotals(players);
+    const alreadySaved = Boolean(tableInfo?.lastSettlementId);
 
     return (
         <div className="space-y-1">
             <Button
                 variant="outline"
                 size="sm"
-                disabled={!isBalanced || !isAdmin}
+                disabled={!isBalanced || !isAdmin || isSavingSettlement || alreadySaved}
                 onClick={() => { void saveSettlement(); }}
                 className="w-full"
             >
                 <Save className="h-4 w-4 mr-1" />
-                Save Settlement Snapshot
+                {isSavingSettlement
+                    ? "Saving..."
+                    : alreadySaved
+                    ? "Settlement Saved"
+                    : "Save Settlement Snapshot"}
             </Button>
             {!isAdmin && <p className="text-xs text-muted-foreground text-center">Sign in with the admin Google account to save a settlement.</p>}
+            {alreadySaved && <p className="text-xs text-muted-foreground text-center">Settlement already saved for this game. Reset the game to start a new one.</p>}
         </div>
     );
 }
@@ -236,8 +250,10 @@ function CloseTable() {
     const router = useRouter();
 
     const handleCloseTable = async () => {
-        await deleteTable();
-        router.push('/');
+        const closed = await deleteTable();
+        if (closed) {
+            router.push('/');
+        }
     };
 
     return (

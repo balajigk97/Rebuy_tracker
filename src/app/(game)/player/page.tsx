@@ -8,9 +8,25 @@ import { Button } from '@/components/ui/button';
 import { ShieldX, ArrowLeft } from 'lucide-react';
 import { GoogleSignInButton } from '@/components/auth/google-sign-in-button';
 import { useFirebase } from '@/firebase';
+import { FirebaseError } from 'firebase/app';
 import { doc, onSnapshot } from 'firebase/firestore';
-import { getFunctions, httpsCallable } from 'firebase/functions';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { normalizePlayerName } from '@/lib/settlement';
+import { requestPlayerLinkDirect } from '@/lib/ledger';
+import { useLinkedPlayerAccount } from '@/hooks/use-linked-player';
+
+function getLinkErrorMessage(error: unknown): string {
+  if (error instanceof FirebaseError) {
+    if (error.code === 'permission-denied') {
+      return 'Could not submit your account link request. Make sure you are signed in with a verified Google account and this player name is not already linked.';
+    }
+    if (error.message) return error.message;
+  }
+  if (error instanceof Error && error.message) {
+    return error.message;
+  }
+  return 'Could not request an account link. Please try again.';
+}
 
 function PlayerPageContent() {
   const searchParams = useSearchParams();
@@ -18,51 +34,63 @@ function PlayerPageContent() {
   const name = searchParams.get('name');
   const tableId = searchParams.get('table');
   const { createPlayer, players, isLoading, tableInfo } = useGame();
-  const { firebaseApp, firestore, user, isUserLoading } = useFirebase();
+  const { firestore, user, isUserLoading } = useFirebase();
+  const { linkedAccount, isLoading: isLinkedAccountLoading } = useLinkedPlayerAccount();
   const didCreateKeyRef = useRef<string | null>(null);
-  const claimKeyRef = useRef<string | null>(null);
   const [claimAttempt, setClaimAttempt] = useState(0);
   const [linkState, setLinkState] = useState<'checking' | 'pending' | 'approved' | 'rejected' | 'error'>('checking');
   const [linkError, setLinkError] = useState('');
   const isGoogleUser = user?.providerData.some(provider => provider.providerId === 'google.com') ?? false;
+  const userUid = user?.uid;
+  const normalizedTarget = name ? normalizePlayerName(name) : '';
+  const accountMismatch = Boolean(
+    linkedAccount && normalizedTarget && linkedAccount.nameKey !== normalizedTarget
+  );
 
   useEffect(() => {
-    if (!name || !isGoogleUser || isLoading) return;
-    const createKey = `${tableId ?? ''}:${name}`;
+    if (!name || !tableId || !isGoogleUser || isLoading || isLinkedAccountLoading || accountMismatch) return;
+    const createKey = `${tableId}:${normalizedTarget}`;
     if (didCreateKeyRef.current === createKey) return;
-    const exists = players?.some(p => p.name === name);
+    const exists = players?.some(
+      p => p.id === normalizedTarget || normalizePlayerName(p.name) === normalizedTarget
+    );
     if (!exists) {
       didCreateKeyRef.current = createKey;
       void createPlayer(name);
     }
-  }, [name, tableId, isGoogleUser, isLoading, players, createPlayer]);
+  }, [name, normalizedTarget, tableId, isGoogleUser, isLoading, isLinkedAccountLoading, accountMismatch, players, createPlayer]);
 
-  const player = players?.find(p => p.name === name);
+  const player = players?.find(
+    p => p.id === normalizedTarget || normalizePlayerName(p.name) === normalizedTarget
+  );
+  const playerId = player?.id;
+  const playerCanonicalName = player?.name;
 
   useEffect(() => {
-    if (!name || !tableId || !player || !user || !isGoogleUser || !firebaseApp || !firestore) return;
-    const claimKey = `${user.uid}:${tableId}:${player.id}`;
-    if (claimKeyRef.current === claimKey) return;
-    claimKeyRef.current = claimKey;
+    if (!tableId || !playerId || !playerCanonicalName || !userUid || !user || !isGoogleUser || !firestore || isLinkedAccountLoading || accountMismatch) return;
 
     let unsubscribe: (() => void) | undefined;
     let cancelled = false;
     setLinkState('checking');
-    const requestLink = httpsCallable<
-      { tableId: string; playerId: string },
-      { status: 'approved' | 'pending'; requestId?: string }
-    >(getFunctions(firebaseApp), 'requestPlayerLink');
+    setLinkError('');
 
-    requestLink({ tableId, playerId: player.id }).then(result => {
+    requestPlayerLinkDirect(firestore, user, tableId, playerId, playerCanonicalName, {
+      resubmitIfRejected: claimAttempt > 0,
+    }).then(result => {
       if (cancelled) return;
-      if (result.data.status === 'approved') {
+      if (result.status === 'approved') {
         setLinkState('approved');
         return;
       }
+      if (result.status === 'rejected') {
+        setLinkError('The admin rejected this account link. Contact the dealer if this is a mistake.');
+        setLinkState('rejected');
+        return;
+      }
       setLinkState('pending');
-      if (result.data.requestId) {
+      if (result.requestId) {
         unsubscribe = onSnapshot(
-          doc(firestore, 'playerLinkRequests', result.data.requestId),
+          doc(firestore, 'playerLinkRequests', result.requestId),
           snapshot => {
             const status = snapshot.data()?.status;
             if (status === 'approved') setLinkState('approved');
@@ -72,7 +100,7 @@ function PlayerPageContent() {
             }
           },
           error => {
-            console.error('Error watching player link request:', error);
+            console.warn('Error watching player link request:', error);
             setLinkError('Could not check the account-link request.');
             setLinkState('error');
           }
@@ -80,8 +108,8 @@ function PlayerPageContent() {
       }
     }).catch(error => {
       if (cancelled) return;
-      console.error('Error requesting player account link:', error);
-      setLinkError(error instanceof Error ? error.message : 'Could not request an account link.');
+      console.warn('Error requesting player account link:', error);
+      setLinkError(getLinkErrorMessage(error));
       setLinkState('error');
     });
 
@@ -89,16 +117,21 @@ function PlayerPageContent() {
       cancelled = true;
       unsubscribe?.();
     };
-  }, [name, tableId, player, user, isGoogleUser, firebaseApp, firestore, claimAttempt]);
+  }, [tableId, playerId, playerCanonicalName, userUid, isGoogleUser, firestore, isLinkedAccountLoading, accountMismatch, claimAttempt]);
 
-  if (!name) {
+  if (!name || !tableId) {
     return (
       <div className="flex-1 flex items-center justify-center text-center py-10">
-        <div>
-          <h2 className="text-2xl font-semibold">Player Name Missing</h2>
+        <div className="space-y-4">
+          <h2 className="text-2xl font-semibold">
+            {!name ? 'Player Name Missing' : 'Table Missing'}
+          </h2>
           <p className="text-muted-foreground mt-2">
-            Please join as a player from the home page.
+            Please join a table as a player from the home page.
           </p>
+          <Button variant="outline" onClick={() => router.push('/')}>
+            <ArrowLeft className="h-4 w-4 mr-1" /> Back to Home
+          </Button>
         </div>
       </div>
     );
@@ -120,6 +153,46 @@ function PlayerPageContent() {
           <CardDescription>Use your Google account to securely link your player profile.</CardDescription>
         </CardHeader>
         <CardContent><GoogleSignInButton /></CardContent>
+      </Card>
+    );
+  }
+
+  if (isLinkedAccountLoading) {
+    return (
+      <div className="flex-1 flex items-center justify-center text-center py-10">
+        <p className="text-muted-foreground">Checking your linked player account...</p>
+      </div>
+    );
+  }
+
+  if (accountMismatch && linkedAccount) {
+    return (
+      <Card className="mx-auto w-full max-w-md border-destructive/40">
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2 text-destructive">
+            <ShieldX className="h-5 w-5" /> Account Already Linked
+          </CardTitle>
+          <CardDescription>
+            Your Google account ({user?.email ?? 'signed-in account'}) is already linked to{' '}
+            <strong>{linkedAccount.name}</strong>. You cannot join as <strong>{name}</strong> with
+            this account.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-2">
+          <Button
+            className="w-full"
+            onClick={() => {
+              try { localStorage.setItem('poker_player_name', linkedAccount.name); } catch {}
+              router.replace(`/player?table=${encodeURIComponent(tableId)}&name=${encodeURIComponent(linkedAccount.name)}`);
+            }}
+          >
+            Join as {linkedAccount.name}
+          </Button>
+          <GoogleSignInButton />
+          <Button variant="outline" className="w-full" onClick={() => router.push('/')}>
+            <ArrowLeft className="h-4 w-4 mr-1" /> Back to Home
+          </Button>
+        </CardContent>
       </Card>
     );
   }
@@ -162,13 +235,13 @@ function PlayerPageContent() {
           <CardTitle>{linkState === 'error' || linkState === 'rejected' ? 'Account link unavailable' : 'Player account link'}</CardTitle>
           <CardDescription>
             {linkState === 'checking' && 'Checking your account link...'}
-            {linkState === 'pending' && `Your request to link ${name} is waiting for admin approval.`}
+            {linkState === 'pending' && `Your request to link ${player.name} is waiting for admin approval.`}
             {(linkState === 'error' || linkState === 'rejected') && linkError}
           </CardDescription>
         </CardHeader>
         {(linkState === 'error' || linkState === 'rejected') && (
           <CardContent className="space-y-2">
-            <Button variant="outline" onClick={() => { claimKeyRef.current = null; setLinkState('checking'); setClaimAttempt(attempt => attempt + 1); }}>Try again</Button>
+            <Button variant="outline" onClick={() => { setLinkState('checking'); setClaimAttempt(attempt => attempt + 1); }}>Try again</Button>
             <GoogleSignInButton />
           </CardContent>
         )}
@@ -176,7 +249,7 @@ function PlayerPageContent() {
     );
   }
 
-  return <PlayerView playerName={name} />;
+  return <PlayerView playerName={player.name} />;
 }
 
 

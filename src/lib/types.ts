@@ -19,6 +19,7 @@ export type Table = {
   isSettled?: boolean;
   settledAt?: Timestamp;
   expireAt?: Timestamp;
+  lastSettlementId?: string | null;
 };
 
 export type PlayerStats = {

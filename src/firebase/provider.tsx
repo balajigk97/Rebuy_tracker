@@ -5,6 +5,7 @@ import { FirebaseApp } from 'firebase/app';
 import { Firestore } from 'firebase/firestore';
 import { Auth, User, getRedirectResult, onIdTokenChanged } from 'firebase/auth';
 import { errorEmitter } from './error-emitter';
+import { isAdminGoogleUser } from '@/lib/ledger';
 
 interface FirebaseProviderProps {
   children: ReactNode;
@@ -52,7 +53,7 @@ export const FirebaseProvider: React.FC<FirebaseProviderProps> = ({ children, fi
         if (active) {
           setUserAuthState({
             user: firebaseUser,
-            isAdmin: token.claims.admin === true,
+            isAdmin: token.claims.admin === true || isAdminGoogleUser(firebaseUser),
             isUserLoading: false,
             userError: null,
           });
@@ -61,7 +62,7 @@ export const FirebaseProvider: React.FC<FirebaseProviderProps> = ({ children, fi
         if (active) {
           setUserAuthState({
             user: firebaseUser,
-            isAdmin: false,
+            isAdmin: isAdminGoogleUser(firebaseUser),
             isUserLoading: false,
             userError: error instanceof Error ? error : new Error(String(error)),
           });

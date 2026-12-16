@@ -12,6 +12,9 @@ import { PlayerNameInput } from '@/components/ui/player-name-input';
 import { Label } from '@/components/ui/label';
 import { User, ShieldX } from 'lucide-react';
 import { GoogleSignInButton } from '@/components/auth/google-sign-in-button';
+import { useLinkedPlayerAccount } from '@/hooks/use-linked-player';
+import { useToast } from '@/hooks/use-toast';
+import { normalizePlayerName } from '@/lib/settlement';
 
 const PLAYER_NAME_KEY = 'poker_player_name';
 
@@ -25,8 +28,11 @@ function JoinPageContent() {
 
   const [playerName, setPlayerName] = useState('');
   const [savedPlayerName, setSavedPlayerName] = useState<string | null>(null);
+  const [joinError, setJoinError] = useState<string | null>(null);
   const [isSettled, setIsSettled] = useState(false);
   const [tableChecked, setTableChecked] = useState(false);
+  const { toast } = useToast();
+  const { linkedAccount, isLoading: isLinkedAccountLoading } = useLinkedPlayerAccount();
   const isGoogleUser = user?.providerData.some(provider => provider.providerId === 'google.com') ?? false;
 
   useEffect(() => {
@@ -112,17 +118,38 @@ function JoinPageContent() {
     );
   }
 
+  useEffect(() => {
+    setJoinError(null);
+  }, [playerName, user?.uid, linkedAccount?.nameKey]);
+
+  const validateLinkedAccount = (targetName: string): boolean => {
+    if (linkedAccount && normalizePlayerName(targetName) !== linkedAccount.nameKey) {
+      const message = `Your Google account (${user?.email ?? 'signed-in account'}) is already linked to ${linkedAccount.name}. Join as ${linkedAccount.name} or switch Google accounts.`;
+      setJoinError(message);
+      toast({
+        title: 'Account Already Linked',
+        description: message,
+        variant: 'destructive',
+      });
+      return false;
+    }
+    setJoinError(null);
+    return true;
+  };
+
   const handleJoin = (e: React.FormEvent) => {
     e.preventDefault();
     const trimmed = playerName.trim();
-    if (trimmed && isGoogleUser) {
+    if (trimmed && isGoogleUser && !isLinkedAccountLoading) {
+      if (!validateLinkedAccount(trimmed)) return;
       try { localStorage.setItem(PLAYER_NAME_KEY, trimmed); } catch {}
       router.push(`/player?table=${encodeURIComponent(tableId)}&name=${encodeURIComponent(trimmed)}`);
     }
   };
 
   const handleResume = () => {
-    if (savedPlayerName) {
+    if (savedPlayerName && isGoogleUser && !isLinkedAccountLoading) {
+      if (!validateLinkedAccount(savedPlayerName)) return;
       router.push(`/player?table=${encodeURIComponent(tableId)}&name=${encodeURIComponent(savedPlayerName)}`);
     }
   };
@@ -152,14 +179,20 @@ function JoinPageContent() {
                 <p className="text-primary-foreground/80">
                   Welcome back, <strong className="font-bold text-accent">{savedPlayerName}</strong>!
                 </p>
-                <Button onClick={handleResume} className="w-full" disabled={!isGoogleUser}>
+                {joinError && (
+                  <div className="flex items-start gap-2 rounded-md border border-destructive/40 bg-destructive/15 p-3 text-left">
+                    <ShieldX className="mt-0.5 h-4 w-4 shrink-0 text-destructive" />
+                    <p className="text-xs font-medium text-destructive">{joinError}</p>
+                  </div>
+                )}
+                <Button onClick={handleResume} className="w-full" disabled={!isGoogleUser || isLinkedAccountLoading}>
                   <User className="mr-2 h-4 w-4" />
                   Resume as {savedPlayerName}
                 </Button>
                 <Button
                   variant="link"
                   className="w-full text-primary-foreground/60"
-                  onClick={() => { setSavedPlayerName(null); setPlayerName(''); try { localStorage.removeItem(PLAYER_NAME_KEY); } catch {} }}
+                  onClick={() => { setSavedPlayerName(null); setPlayerName(''); setJoinError(null); try { localStorage.removeItem(PLAYER_NAME_KEY); } catch {} }}
                 >
                   Join as someone else
                 </Button>
@@ -167,9 +200,13 @@ function JoinPageContent() {
             ) : (
               <form onSubmit={handleJoin} className="space-y-4">
                 <GoogleSignInButton />
-                {!isGoogleUser && (
+                {!isGoogleUser ? (
                   <p className="text-center text-xs text-muted-foreground">
                     Sign in with Google before joining to link your player identity.
+                  </p>
+                ) : linkedAccount && (
+                  <p className="text-center text-xs text-muted-foreground">
+                    Signed-in account is linked to <strong className="text-accent">{linkedAccount.name}</strong>. Switch Google accounts to join as another player.
                   </p>
                 )}
                 <div className="space-y-2">
@@ -183,7 +220,13 @@ function JoinPageContent() {
                     autoFocus
                   />
                 </div>
-                <Button type="submit" className="w-full" disabled={!playerName.trim() || !isGoogleUser}>
+                {joinError && (
+                  <div className="flex items-start gap-2 rounded-md border border-destructive/40 bg-destructive/15 p-3">
+                    <ShieldX className="mt-0.5 h-4 w-4 shrink-0 text-destructive" />
+                    <p className="text-xs font-medium text-destructive">{joinError}</p>
+                  </div>
+                )}
+                <Button type="submit" className="w-full" disabled={!playerName.trim() || !isGoogleUser || isLinkedAccountLoading}>
                   Join Game
                 </Button>
               </form>

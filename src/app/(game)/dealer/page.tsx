@@ -1,6 +1,7 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { Suspense, useState, useEffect } from 'react';
+import { useSearchParams } from 'next/navigation';
 import { DealerView } from '@/components/dashboard/dealer-view';
 import { Input } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
@@ -13,7 +14,10 @@ function useDealerPassword() {
   return tableInfo?.pin || envPassword || 'test1234';
 }
 
-export default function DealerPage() {
+function DealerPageContent() {
+  const searchParams = useSearchParams();
+  const tableId = searchParams.get('table') || 'default';
+  const sessionKey = `dealerAuthenticated:${tableId}`;
   const [isAuthenticated, setIsAuthenticated] = useState(false);
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
@@ -22,15 +26,16 @@ export default function DealerPage() {
 
   useEffect(() => {
     setIsClient(true);
+    setPassword('');
+    setError('');
     try {
-        const sessionAuth = sessionStorage.getItem('dealerAuthenticated');
-        if (sessionAuth === 'true') {
-            setIsAuthenticated(true);
-        }
+        const sessionAuth = sessionStorage.getItem(sessionKey);
+        setIsAuthenticated(sessionAuth === 'true');
     } catch (e) {
         console.error("Could not access sessionStorage.", e);
+        setIsAuthenticated(false);
     }
-  }, []);
+  }, [sessionKey]);
 
   useEffect(() => {
     if (isAuthenticated && 'Notification' in window && Notification.permission === 'default') {
@@ -43,7 +48,7 @@ export default function DealerPage() {
     if (password === dealerPassword) {
       setError('');
       try {
-        sessionStorage.setItem('dealerAuthenticated', 'true');
+        sessionStorage.setItem(sessionKey, 'true');
         setIsAuthenticated(true);
       } catch (e) {
         console.error("Could not set item in sessionStorage.", e);
@@ -88,4 +93,12 @@ export default function DealerPage() {
   }
 
   return <DealerView />;
+}
+
+export default function DealerPage() {
+  return (
+    <Suspense>
+      <DealerPageContent />
+    </Suspense>
+  );
 }

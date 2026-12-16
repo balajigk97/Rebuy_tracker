@@ -13,7 +13,7 @@ import { GameProvider } from '@/contexts/game-context';
 import { Trophy } from 'lucide-react';
 
 function HomePageContent() {
-  const { auth, firestore, user, isUserLoading } = useFirebase();
+  const { auth, firestore, user, isAdmin, isUserLoading } = useFirebase();
   const bgImage = PlaceHolderImages.find((img) => img.id === 'login-bg');
   const didInitAuth = useRef(false);
   const didCleanup = useRef(false);
@@ -27,7 +27,7 @@ function HomePageContent() {
   }, [auth, firestore, user, isUserLoading]);
 
   useEffect(() => {
-    if (!firestore || !user || didCleanup.current) return;
+    if (!firestore || !user || !isAdmin || didCleanup.current) return;
     didCleanup.current = true;
     const cleanupExpired = async () => {
       try {
@@ -48,7 +48,7 @@ function HomePageContent() {
       }
     };
     cleanupExpired();
-  }, [firestore, user]);
+  }, [firestore, user, isAdmin]);
 
   if (isUserLoading || !user) {
     return (

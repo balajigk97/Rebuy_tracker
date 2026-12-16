@@ -1,9 +1,7 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { format } from "date-fns";
-import { getFunctions, httpsCallable } from "firebase/functions";
-import { getAuth } from "firebase/auth";
 import { CheckCircle, RefreshCw, ShieldCheck } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -11,34 +9,21 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { GoogleSignInButton } from "@/components/auth/google-sign-in-button";
 import { useToast } from "@/hooks/use-toast";
 import { useFirebase } from "@/firebase";
-
-type LegacySettlement = {
-  key: string;
-  tableId: string;
-  settlementId: string;
-  settledAt: number | null;
-  totalPot: number;
-  players: { name: string }[];
-  transactionCount: number;
-  imported: boolean;
-};
-
-type PlayerLinkRequest = {
-  id: string;
-  tableId: string;
-  playerId: string;
-  name: string;
-  email: string;
-  requestedAt: number | null;
-};
+import {
+  approvePlayerLinkDirect,
+  importLegacySettlementsDirect,
+  listLegacySettlementsDirect,
+  listPlayerLinkRequestsDirect,
+  rejectPlayerLinkDirect,
+  type LegacySettlement,
+  type PlayerLinkRequest,
+} from "@/lib/ledger";
 
 export function LedgerAdminTools() {
-  const { firebaseApp, user } = useFirebase();
+  const { firestore, user, isAdmin } = useFirebase();
   const { toast } = useToast();
-  const functions = useMemo(() => getFunctions(firebaseApp), [firebaseApp]);
   const isGoogleUser = user?.providerData.some(provider => provider.providerId === "google.com") ?? false;
   const userUid = user?.uid;
-  const [isAdmin, setIsAdmin] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const [isImporting, setIsImporting] = useState(false);
   const [sessions, setSessions] = useState<LegacySettlement[]>([]);
@@ -46,48 +31,32 @@ export function LedgerAdminTools() {
   const [selected, setSelected] = useState<Set<string>>(new Set());
 
   const refreshAdminData = useCallback(async () => {
+    if (!firestore) return;
     setIsLoading(true);
     try {
-      const listSessions = httpsCallable<void, LegacySettlement[]>(functions, "listLegacySettlements");
-      const listRequests = httpsCallable<void, PlayerLinkRequest[]>(functions, "listPlayerLinkRequests");
-      const [sessionResult, requestResult] = await Promise.all([listSessions(), listRequests()]);
-      setSessions(sessionResult.data);
-      setLinkRequests(requestResult.data);
-      setSelected(new Set(sessionResult.data.filter(session => !session.imported).map(session => session.key)));
+      const [sessionList, requestList] = await Promise.all([
+        listLegacySettlementsDirect(firestore),
+        listPlayerLinkRequestsDirect(firestore),
+      ]);
+      setSessions(sessionList);
+      setLinkRequests(requestList);
+      setSelected(new Set(sessionList.filter(session => !session.imported).map(session => session.key)));
     } catch (error) {
-      console.error("Could not load ledger admin data:", error);
+      console.warn("Could not load ledger admin data:", error);
       toast({
         title: "Could not load admin tools",
-        description: "Check that the Firebase Functions are deployed and try again.",
+        description: "Check that Firestore security rules are deployed and you are signed in as admin.",
         variant: "destructive",
       });
     } finally {
       setIsLoading(false);
     }
-  }, [functions, toast]);
+  }, [firestore, toast]);
 
   useEffect(() => {
-    if (!isGoogleUser) {
-      setIsAdmin(false);
-      return;
-    }
-
-    let active = true;
-    const bootstrapAdmin = httpsCallable<void, { isAdmin: boolean }>(functions, "bootstrapAdmin");
-    bootstrapAdmin()
-      .then(async result => {
-        await getAuth(firebaseApp).currentUser?.getIdToken(true);
-        if (active) {
-          setIsAdmin(result.data.isAdmin);
-          if (result.data.isAdmin) await refreshAdminData();
-        }
-      })
-      .catch(() => {
-        if (active) setIsAdmin(false);
-      });
-
-    return () => { active = false; };
-  }, [firebaseApp, functions, isGoogleUser, refreshAdminData, userUid]);
+    if (!isGoogleUser || !isAdmin || !firestore) return;
+    void refreshAdminData();
+  }, [firestore, isAdmin, isGoogleUser, refreshAdminData, userUid]);
 
   const toggleSession = (key: string, checked: boolean) => {
     setSelected(current => {
@@ -99,29 +68,23 @@ export function LedgerAdminTools() {
   };
 
   const importSelected = async () => {
+    if (!firestore) return;
     const toImport = sessions.filter(session => selected.has(session.key) && !session.imported);
     if (toImport.length === 0) return;
     setIsImporting(true);
     try {
-      const importSessions = httpsCallable<
-        { sessions: { tableId: string; settlementId: string }[] },
-        { importedCount: number }
-      >(functions, "importLegacySettlements");
-      let importedCount = 0;
-      for (let index = 0; index < toImport.length; index += 100) {
-        const batch = toImport.slice(index, index + 100);
-        const result = await importSessions({
-          sessions: batch.map(({ tableId, settlementId }) => ({ tableId, settlementId })),
-        });
-        importedCount += result.data.importedCount;
-      }
+      const result = await importLegacySettlementsDirect(
+        firestore,
+        toImport.map(({ tableId, settlementId, source }) => ({ tableId, settlementId, source }))
+      );
+      const { importedCount } = result;
       toast({ title: "Historical settlements imported", description: `${importedCount} session${importedCount === 1 ? "" : "s"} added as unpaid.` });
       await refreshAdminData();
     } catch (error) {
-      console.error("Historical settlement import failed:", error);
+      console.warn("Historical settlement import failed:", error);
       toast({
         title: "Import failed",
-        description: "Some sessions may not have imported. Refresh the list and retry.",
+        description: error instanceof Error && error.message ? error.message : "Some sessions may not have imported. Refresh the list and retry.",
         variant: "destructive",
       });
     } finally {
@@ -130,26 +93,28 @@ export function LedgerAdminTools() {
   };
 
   const approveLink = async (requestId: string) => {
+    if (!firestore) return;
     try {
-      const approve = httpsCallable<{ requestId: string }, { approved: boolean }>(functions, "approvePlayerLink");
-      await approve({ requestId });
+      await approvePlayerLinkDirect(firestore, requestId);
       toast({ title: "Player linked", description: "The player can now view and confirm their ledger payments." });
       await refreshAdminData();
     } catch (error) {
-      console.error("Player account link approval failed:", error);
-      toast({ title: "Could not approve account link", description: "Refresh and try again.", variant: "destructive" });
+      console.warn("Player account link approval failed:", error);
+      const description = error instanceof Error && error.message ? error.message : "Refresh and try again.";
+      toast({ title: "Could not approve account link", description, variant: "destructive" });
     }
   };
 
   const rejectLink = async (requestId: string) => {
+    if (!firestore) return;
     try {
-      const reject = httpsCallable<{ requestId: string }, { rejected: boolean }>(functions, "rejectPlayerLink");
-      await reject({ requestId });
+      await rejectPlayerLinkDirect(firestore, requestId);
       toast({ title: "Link request rejected" });
       await refreshAdminData();
     } catch (error) {
-      console.error("Player account link rejection failed:", error);
-      toast({ title: "Could not reject account link", description: "Refresh and try again.", variant: "destructive" });
+      console.warn("Player account link rejection failed:", error);
+      const description = error instanceof Error && error.message ? error.message : "Refresh and try again.";
+      toast({ title: "Could not reject account link", description, variant: "destructive" });
     }
   };
 
@@ -221,6 +186,11 @@ export function LedgerAdminTools() {
                         <span className="flex flex-wrap items-center gap-2 font-medium">
                           {session.tableId}
                           {session.settledAt ? format(new Date(session.settledAt), "MMM d, yyyy h:mm a") : "Date unavailable"}
+                          {session.source === "table" && !session.imported && (
+                            <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[11px] text-amber-600 dark:text-amber-400">
+                              Restored table
+                            </span>
+                          )}
                           {session.imported && <span className="text-xs text-green-600">Imported</span>}
                         </span>
                         <span className="mt-1 block text-xs text-muted-foreground">

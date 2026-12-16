@@ -11,6 +11,7 @@ import { Button } from '@/components/ui/button';
 import { RoleSelector } from '@/components/auth/role-selector';
 import { GameProvider } from '@/contexts/game-context';
 import { Trophy } from 'lucide-react';
+import { InstallAppButton } from '@/components/shared/install-app-button';
 
 function HomePageContent() {
   const { auth, firestore, user, isAdmin, isUserLoading } = useFirebase();
@@ -99,13 +100,14 @@ function HomePageContent() {
           </CardContent>
         </Card>
 
-        <div className="text-center">
+        <div className="flex flex-wrap items-center justify-center gap-2">
           <Button variant="ghost" asChild className="text-primary-foreground/70 hover:text-primary-foreground">
             <Link href="/stats">
               <Trophy className="h-4 w-4 mr-2" />
               Hall of Fame
             </Link>
           </Button>
+          <InstallAppButton />
         </div>
       </div>
     </main>

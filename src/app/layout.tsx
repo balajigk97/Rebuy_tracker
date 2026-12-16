@@ -1,4 +1,4 @@
-import type { Metadata } from 'next';
+import type { Metadata, Viewport } from 'next';
 import { Inter, Space_Grotesk } from 'next/font/google';
 import './globals.css';
 import { Toaster } from '@/components/ui/toaster';
@@ -6,13 +6,34 @@ import { cn } from '@/lib/utils';
 import { FirebaseClientProvider } from "@/firebase";
 import { SyncStatusIndicator } from "@/components/shared/sync-status-indicator";
 import { FirebaseErrorListener } from '@/components/FirebaseErrorListener';
+import { PwaRegister } from '@/components/shared/pwa-register';
 
 const fontBody = Inter({ subsets: ['latin'], variable: '--font-body' });
 const fontHeadline = Space_Grotesk({ subsets: ['latin'], variable: '--font-headline' });
 
 export const metadata: Metadata = {
   title: 'Rebuy Tracker',
-  description: 'Track poker re-buys with ease.',
+  description: 'Track poker re-buys and settle home games with ease.',
+  manifest: '/manifest.webmanifest',
+  appleWebApp: {
+    capable: true,
+    statusBarStyle: 'black-translucent',
+    title: 'Rebuy Tracker',
+  },
+  icons: {
+    icon: [
+      { url: '/icons/icon-192.png', sizes: '192x192', type: 'image/png' },
+      { url: '/icons/icon-512.png', sizes: '512x512', type: 'image/png' },
+    ],
+    apple: [{ url: '/apple-touch-icon.png', sizes: '180x180', type: 'image/png' }],
+  },
+};
+
+export const viewport: Viewport = {
+  themeColor: '#008080',
+  width: 'device-width',
+  initialScale: 1,
+  viewportFit: 'cover',
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
@@ -37,6 +58,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
             <Toaster />
             <SyncStatusIndicator />
             <FirebaseErrorListener />
+            <PwaRegister />
           </>
         </FirebaseClientProvider>
       </body>

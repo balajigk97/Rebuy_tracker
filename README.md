@@ -8,28 +8,30 @@ A real-time poker rebuy tracking app for home games. The dealer manages the tabl
 
 ## Features
 
-### Dealer Dashboard (password-protected)
+### Dealer Dashboard (password-protected, scoped per table)
 - Add/remove players with autocomplete from 15 predefined names
 - Track buy-ins and black coin counts per player
 - Designate a host (earns $2.50/player host fee)
 - Approve player rebuy requests with browser push notifications
 - View live pot total, balance status, and settlement suggestions
-- Save settlement snapshots to Firestore (retained 30 days)
+- Save settlement snapshots to Firestore atomically alongside persistent ledger entries (prevents duplicate saves per game)
 - Lock/unlock games to prevent new player joins after settlement
 - Reset game (saves stats to Hall of Fame) or close table permanently
 - Share join link for players to scan and join directly
 - Configure table display name and custom dealer PIN
 - View settlement history
+- **Settlement Ledger Admin**: Approve/reject player Google account link requests and import saved settlements or restored balanced tables into the persistent ledger
 
 ### Player View
-- Real-time buy-in count, black coin count, and net balance
+- Real-time buy-in count, black coin count, and net balance (including host fee)
 - Request rebuys (dealer gets notified)
 - Personal settlement payouts ("You pay X" / "X pays you")
 - Full table standings with buy-in timestamp tooltips
 - Complete settlement breakdown visible when game is balanced
-- Google-linked player identities with admin-approved account linking
-- Cumulative unpaid transfers across imported and newly settled games
-- Payer and recipient confirmations for each transfer
+- Google-linked player identities with admin-approved account linking (prevents an already-linked Google account from joining under a different player name)
+- **Outstanding Payments**: Cumulative unpaid transfers across imported and newly settled games with two-sided payer/recipient confirmations
+- **Cumulative Balances by Player**: Net open amount each player owes you or you owe each player across all games
+- **Your Past Games**: Complete history of settled/imported sessions you participated in with buy-ins, coins, net profit/loss, and quick links to each table
 
 ### Hall of Fame (`/stats`)
 - Lifetime leaderboard across all games
@@ -57,15 +59,15 @@ A real-time poker rebuy tracking app for home games. The dealer manages the tabl
 | Layer | Technology |
 |-------|-----------|
 | Framework | Next.js 15.5.9 with Turbopack |
-| UI | React 19, Tailwind CSS 3.4, Radix UI primitives |
+| UI | React 18, Tailwind CSS 3.4, Radix UI primitives |
 | Icons | Lucide React |
 | Backend | Firebase Firestore (Spark free plan — no Cloud Functions required) |
-| Auth | Firebase Anonymous Authentication and Google sign-in for player identity |
+| Auth | Firebase Anonymous Authentication and Google sign-in for player/admin identity |
 | Hosting | Firebase Hosting (static export) |
 | CI/CD | GitHub Actions (auto-deploy on push to main) |
 | Image Capture | html2canvas |
 | Charts | Recharts |
-| Theming | next-themes (dark/light mode) |
+| Theming | Custom dark/light mode (`localStorage` + `dark` class) |
 | Fonts | Inter (body), Space Grotesk (headlines) |
 
 ---
@@ -92,7 +94,8 @@ playerStats/{playerName}              # Lifetime stats (Hall of Fame)
   ├── totalProfit, lastPlayed
 tables/{tableId}                      # Game tables
   ├── id, displayName, pin, lastActive
-  ├── isSettled, settledAt, expireAt  # Game lock & 30-day TTL
+  ├── isSettled, settledAt, expireAt  # Game lock & optional 30-day TTL
+  ├── lastSettlementId                # Prevents duplicate settlement saves
   ├── players/{playerId}              # Table-scoped players
   │   ├── name, blackCoins, createdAt
   │   ├── rebuyTimestamps[], isHost
@@ -102,9 +105,9 @@ tables/{tableId}                      # Game tables
       ├── players[], transactions[]
       └── totalPot
 playerNameOwners/{normalizedName}     # Admin-approved Google UID for a player name
-playerAccounts/{uid}                  # Player identity mapping
-playerLinkRequests/{requestId}        # Requests awaiting admin review
-ledgerSessions/{sessionId}            # Persistent imported/new settlement records
+playerAccounts/{uid}                  # Player identity mapping (uid, nameKey, name, email)
+playerLinkRequests/{uid}__<hash>      # Requests awaiting admin review
+ledgerSessions/{sessionId}            # Persistent settlement records (+ playerKeys[] for per-player history)
 ledgerPayments/{paymentId}            # Transfers and two-party confirmations
 ```
 
@@ -118,11 +121,12 @@ playerStats/{playerId}                → read, write if auth != null
 tables/{tableId}                      → read, write if auth != null
   /players/{playerId}                 → read, write if auth != null
   /settlements/{settlementId}         → authenticated read; admin-only writes
-ledgerSessions/{sessionId}            → admin read & create; immutable
+/{path=**}/settlements/{settlementId} → admin collectionGroup read (for historical imports)
+ledgerSessions/{sessionId}            → admin or linked participant read (`playerKeys`); admin create; immutable
 ledgerPayments/{paymentId}            → read by linked payer, recipient, or admin; admin create; payer/recipient one-time confirmation update
 playerNameOwners/{nameKey}            → owner/admin get; admin writes
 playerAccounts/{uid}                  → owner/admin get; admin writes
-playerLinkRequests/{requestId}        → requester/admin get; Google user pending create; admin approve/reject
+playerLinkRequests/{requestId}        → requester/admin get; Google user pending create & rejected resubmit; admin approve/reject
 ```
 
 ### Settlement Ledger Setup
@@ -151,45 +155,48 @@ src/
 │   └── stats/page.tsx                # Hall of Fame leaderboard
 ├── components/
 │   ├── auth/
-│   │   ├── google-sign-in-button.tsx # Google authentication for players/admin
-│   │   └── role-selector.tsx         # Player/Dealer tab selector with table picker
+│   │   ├── auth-initialization-error.tsx # Auth setup failure recovery dialog
+│   │   ├── google-sign-in-button.tsx     # Google popup/redirect sign-in for players/admin
+│   │   └── role-selector.tsx             # Player/Dealer tab selector with linked-account guard
 │   ├── dashboard/
-│   │   ├── app-header.tsx            # Sticky header, theme toggle, pot display
-│   │   ├── dealer-view.tsx           # Full dealer dashboard layout
-│   │   ├── distro-suggestion.tsx     # Settlement card with save-as-image
-│   │   ├── ledger-admin-tools.tsx    # Account approvals and historical imports
-│   │   ├── payment-ledger.tsx        # Cumulative outstanding transfers
-│   │   ├── player-list.tsx           # Player table (dealer: editable, player: read-only)
-│   │   ├── player-view.tsx           # Player's personal dashboard
-│   │   └── totals.tsx                # Pot total and balance status card
+│   │   ├── app-header.tsx                # Sticky header, theme toggle, pot display
+│   │   ├── dealer-view.tsx               # Full dealer dashboard layout
+│   │   ├── distro-suggestion.tsx         # Settlement card with save-as-image
+│   │   ├── ledger-admin-tools.tsx        # Account approvals and historical/restored table imports
+│   │   ├── payment-ledger.tsx            # Cumulative outstanding transfers & confirmations
+│   │   ├── player-game-history.tsx       # Personal history of all settled/imported games
+│   │   ├── player-list.tsx               # Player table (dealer: editable, player: read-only)
+│   │   ├── player-net-balances.tsx       # Net cumulative owed/owed-to totals per counterparty
+│   │   ├── player-view.tsx               # Player's personal dashboard
+│   │   └── totals.tsx                    # Pot total and balance status card
 │   ├── shared/
-│   │   └── confirmation-dialog.tsx   # Reusable confirm dialog (Radix AlertDialog)
-│   └── ui/                           # shadcn/ui component library
-│       └── player-name-input.tsx     # Autocomplete with keyboard navigation
+│   │   └── confirmation-dialog.tsx       # Reusable confirm dialog (Radix AlertDialog)
+│   └── ui/                               # shadcn/ui component library
+│       └── player-name-input.tsx         # Autocomplete with keyboard navigation
 ├── contexts/
-│   └── game-context.tsx              # Central state: players, settlements, table lock
+│   └── game-context.tsx                  # Central state: players, settlements, table lock
 ├── firebase/
-│   ├── config.ts                     # Firebase project config
-│   ├── index.ts                      # Firebase init, hooks (useFirebase, useCollection)
-│   ├── error-emitter.ts              # Permission error event bus
-│   └── errors.ts                     # Custom Firestore error types
+│   ├── client-provider.tsx               # Client-side Firebase bootstrap wrapper
+│   ├── config.ts                         # Firebase project config
+│   ├── error-emitter.ts                  # Permission & auth error event bus
+│   ├── errors.ts                         # Custom Firestore error types
+│   ├── index.ts                          # Firebase init and barrel exports
+│   ├── non-blocking-login.tsx            # Deduplicated anonymous sign-in helper
+│   └── provider.tsx                      # Auth state & verified admin-email context
 ├── hooks/
-│   ├── use-mobile.tsx                # Mobile breakpoint detection
-│   └── use-toast.ts                  # Toast notification hook
+│   ├── use-linked-player.ts              # Live subscription to playerAccounts/{uid}
+│   ├── use-mobile.tsx                    # Mobile breakpoint detection
+│   └── use-toast.ts                      # Toast notification hook
 └── lib/
-    ├── known-players.ts              # 15 predefined player names for autocomplete
-    ├── placeholder-images.ts         # Background images for login screens
-    ├── settlement.ts                 # Settlement algorithm, constants
-    ├── types.ts                      # TypeScript types (Player, Table, etc.)
-    └── utils.ts                      # cn() utility for class merging
+    ├── known-players.ts                  # 15 predefined player names for autocomplete
+    ├── ledger.ts                         # Direct Firestore Spark-plan ledger & linking operations
+    ├── placeholder-images.ts             # Background images for login screens
+    ├── settlement.ts                     # Settlement algorithm, name normalization, constants
+    ├── types.ts                          # TypeScript types (Player, Table, etc.)
+    └── utils.ts                          # cn() utility for class merging
 ```
 
-```
-functions/
-├── src/index.ts                      # Admin, account-link, import, and payment functions
-├── package.json
-└── tsconfig.json
-```
+> **Note:** The `functions/` directory is retained for reference only and is not deployed or required—the app runs entirely on the free Firebase Spark plan using direct Firestore transactions and `firestore.rules`.
 
 ---
 
@@ -211,8 +218,9 @@ Home Page → Select "Dealer" tab → Pick existing table or create new
 Home Page → Sign in with Google → Select "Player" tab → Pick table → Enter name → Join
   — or —
 Scan join link → Sign in with Google → Enter name → Join
-→ Player account link waits for admin approval
-→ Real-time view of buy-ins, standings, and settlement
+→ If the Google account is already linked to a different player name, joining is blocked with an error (and no player is added)
+→ First-time players submit a link request and wait for admin approval
+→ Once approved, players see live buy-ins, standings, payouts, Outstanding Payments, Cumulative Balances by Player, and Your Past Games
 ```
 
 ### 3. During the Game
@@ -252,10 +260,10 @@ Dealer clicks "Reset Game"
 ### 6. 30-Day Cleanup
 
 ```
-Any user visits home page
+Admin visits home page
 → App queries tables where expireAt <= now
 → Deletes expired tables + their players + settlements subcollections
-→ Expired games disappear from table picker
+→ Restored historical tables without expireAt and persistent ledgerSessions/ledgerPayments are retained indefinitely
 ```
 
 ---
@@ -299,32 +307,25 @@ npm run dev
 
 The app starts at `http://localhost:9002` (or the next available port).
 
-### Build for Production
+### Typecheck & Build for Production
 
 ```bash
+npm run typecheck
 npm run build
 ```
 
 Outputs static files to `out/` directory.
 
-### Deploy to Firebase Hosting
+### Deploy to Firebase Hosting & Firestore Rules
 
-Automatic on push to `main` via GitHub Actions. Manual deploy:
-
-```bash
-npx firebase-tools deploy --only hosting --project rebuy-app-6d0b5
-```
-
-Deploy the ledger backend and its security rules separately:
+Hosting deploys automatically on push to `main` via GitHub Actions. Manual commands:
 
 ```bash
-npx firebase-tools deploy --only functions,firestore:rules --project <firebase-project-id>
-```
+# Deploy static web app to Firebase Hosting
+npx -y firebase-tools@latest deploy --only hosting --project rebuy-app-6d0b5
 
-Functions dependencies are installed separately from the web app:
-
-```bash
-npm --prefix functions install
+# Deploy Firestore Security Rules (Spark free plan — no Cloud Functions needed)
+npx -y firebase-tools@latest deploy --only firestore:rules --project studio-5405097189-679c4
 ```
 
 ### Environment Variables (optional)
@@ -332,6 +333,7 @@ npm --prefix functions install
 | Variable | Purpose | Default |
 |----------|---------|---------|
 | `NEXT_PUBLIC_DEALER_PASSWORD` | Default dealer password | `test1234` |
+| `NEXT_PUBLIC_ADMIN_EMAIL` | Admin Google email for ledger/settlement UI checks (enforced server-side in `firestore.rules`) | `balajigk97@gmail.com` |
 
 The dealer PIN can also be set per-table via Table Settings in the dealer dashboard.
 

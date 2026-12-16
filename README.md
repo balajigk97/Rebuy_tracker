@@ -45,6 +45,19 @@ A real-time poker rebuy tracking app for home games. The dealer manages the tabl
 - Desktop: downloads as `settlement.png`
 - Handles dark mode background and CSS animation interference
 
+### Installable Mobile App (PWA)
+- Works on both **iPhone (Safari)** and **Android (Chrome)** with zero app store fees
+- Standalone full-screen experience with custom poker-chip app icons (`192px`, `512px`, maskable, and Apple Touch Icon)
+- Firebase-safe service worker (`public/sw.js`) with network-first updates and automatic cache refresh
+- In-app **Install App** button on the home page (native install prompt on Android/Chrome; 2-step guide dialog on iPhone Safari; hides automatically once installed)
+
+### Player Quick Guide (5 Steps)
+1. **Open & Sign In:** Go to [https://rebuy-app-6d0b5.web.app](https://rebuy-app-6d0b5.web.app) (or open the dealer's invite link) and tap **Sign in with Google**. *(Optional: tap **Install App** on Android or **Share → Add to Home Screen** on iPhone to install it on your phone.)*
+2. **Join Your Table:** Pick the active table, enter your player name, and tap **Join Game**. First-time players wait briefly for one-time admin approval linking their Google account to their name.
+3. **Track & Rebuy:** View live buy-ins, black coins, net balance, and table standings; tap **Request Re-buy** whenever you need another buy-in so the dealer is notified.
+4. **Check Cash-Out Payouts:** Once final black coins are entered and the table balances, view **Your Payouts** and the **Settlement** breakdown (including the $2.50 host fee).
+5. **Confirm Payments & History:** Use **Outstanding Payments** (**I paid** / **I received it**) for two-sided confirmations, **Cumulative Balances by Player** for net totals per player, and **Your Past Games** for full session history.
+
 ### Game Lifecycle
 - **Open** — new players can join freely
 - **Settled/Locked** — settlement saved, new players blocked, existing players view results
@@ -63,6 +76,7 @@ A real-time poker rebuy tracking app for home games. The dealer manages the tabl
 | Icons | Lucide React |
 | Backend | Firebase Firestore (Spark free plan — no Cloud Functions required) |
 | Auth | Firebase Anonymous Authentication and Google sign-in for player/admin identity |
+| PWA | Web App Manifest (`manifest.webmanifest`), custom icons, Firebase-safe service worker |
 | Hosting | Firebase Hosting (static export) |
 | CI/CD | GitHub Actions (auto-deploy on push to main) |
 | Image Capture | html2canvas |
@@ -143,6 +157,15 @@ The ledger is retained independently of the table's 30-day cleanup. Historical i
 ## Project Structure
 
 ```
+public/
+├── apple-touch-icon.png                  # 180x180 iOS home-screen icon
+├── manifest.webmanifest                  # PWA manifest (standalone, theme/icons)
+├── sw.js                                 # Firebase-safe service worker
+└── icons/
+    ├── icon-192.png                      # 192x192 PWA icon
+    ├── icon-512.png                      # 512x512 PWA icon
+    └── icon-maskable-512.png             # 512x512 Android adaptive/maskable icon
+
 src/
 ├── app/
 │   ├── layout.tsx                    # Root layout, Firebase provider, theme
@@ -170,7 +193,9 @@ src/
 │   │   ├── player-view.tsx               # Player's personal dashboard
 │   │   └── totals.tsx                    # Pot total and balance status card
 │   ├── shared/
-│   │   └── confirmation-dialog.tsx       # Reusable confirm dialog (Radix AlertDialog)
+│   │   ├── confirmation-dialog.tsx       # Reusable confirm dialog (Radix AlertDialog)
+│   │   ├── install-app-button.tsx        # Android install prompt & iPhone Safari install dialog
+│   │   └── pwa-register.tsx              # Production service worker registration
 │   └── ui/                               # shadcn/ui component library
 │       └── player-name-input.tsx         # Autocomplete with keyboard navigation
 ├── contexts/
